@@ -156,3 +156,15 @@ def test_history_roundtrip_through_json():
 def test_next_history_id():
     assert v.next_history_id([]) == 1
     assert v.next_history_id([{"id": 3}, {"id": 7}]) == 8
+
+
+# ===== 原子写入的权限（v2.1：历史文件含用户文本，不应对同机其他账号可读）=====
+def test_atomic_write_is_private_on_posix(tmp_path):
+    import os
+    import stat
+
+    target = tmp_path / "history.json"
+    v.atomic_write_text(str(target), "{}")
+    assert target.read_text(encoding="utf-8") == "{}"
+    if os.name == "posix":
+        assert stat.S_IMODE(os.stat(target).st_mode) & 0o077 == 0

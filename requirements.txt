@@ -1,6 +1,8 @@
-torch>=2.6
-transformers>=5.6.0,<6
-sentencepiece>=0.1.99
+# 安全下限（2026-12 维护）：sentencepiece<0.2.1 有堆溢出、transformers<5.10 有
+# save_pretrained 路径穿越、torch<2.13 有多条 checkpoint/内存破坏类公告。
+# setuptools 只在打包环节用到（由 PyInstaller 自带依赖），运行期不需要，已移除以缩小攻击面。
+torch>=2.13
+transformers>=5.10.0,<6
+sentencepiece>=0.2.1
 PySide6>=6.7,<7
 openpyxl>=3.1
-setuptools>=69

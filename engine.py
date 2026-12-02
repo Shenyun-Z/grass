@@ -18,14 +18,8 @@ from languages import resolve, DEFAULT_PIVOT_LANGS, LANG_NAMES
 DEFAULT_SPLIT_PUNCTS = "，,。.!！?？;；:：、"
 # 连续标点视为一体（如 ... ？！ ……），切分时一并划入前段
 _ALL_PUNCTS = DEFAULT_SPLIT_PUNCTS + "…"
-
-
-def _has_safetensors(path: str) -> bool:
-    """目录内是否有 safetensors 权重"""
-    try:
-        return any(name.endswith(".safetensors") for name in os.listdir(path))
-    except OSError:
-        return False
+# 随机模式白名单（界面取值经 RANDOM_MODES 映射后传进来）
+RANDOM_MODES = ("off", "low", "high")
 
 
 def _truncate_to_max_len(text, tokenizer, max_len=None):
@@ -278,6 +272,10 @@ def grass_translate(
     text = _preprocess(text)
     if rounds is None or rounds < 1:
         raise ValueError(f"轮数必须至少为 1（当前: {rounds}）")
+    if random_mode not in RANDOM_MODES:
+        # 旧版把任何未知取值都当高强度随机，配置写错时会静默改变行为
+        raise ValueError(
+            f"随机模式非法：{random_mode}（仅支持 {' / '.join(RANDOM_MODES)}）")
     segments = _split_by_threshold(text, threshold, split_puncts)
 
     all_langs = [name for name in LANG_NAMES if name != "中文"]

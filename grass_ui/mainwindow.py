@@ -24,7 +24,8 @@ from engine import (DEFAULT_SPLIT_PUNCTS, _get_model, _preprocess,
 from languages import DEFAULT_PIVOT_LANGS, resolve
 from validators import (atomic_write_text, clamp_rounds, dump_history,
                         escape_spreadsheet_cell, next_history_id,
-                        normalize_history, read_text_file, sanitize_config_name)
+                        normalize_history, read_text_file, sanitize_config_name,
+                        MAX_INPUT_CHARS)
 from version import __version__
 
 from . import theme
@@ -214,6 +215,10 @@ class MainWindow(QMainWindow):
         if not text:
             self._show_toast("剪贴板为空或不可读", "warning")
             return
+        if len(text) > MAX_INPUT_CHARS:
+            self._show_toast(
+                f"剪贴板文本过长（{len(text):,} 字符），上限 {MAX_INPUT_CHARS:,} 字符", "error")
+            return
         self._raw_text = text
         self._input_pane.set_view_mode("原文")
         self._input_pane.set_preview_mode(False)
@@ -230,6 +235,10 @@ class MainWindow(QMainWindow):
             return
         if not text.strip():
             self._show_toast("文件内容为空", "warning")
+            return
+        if len(text) > MAX_INPUT_CHARS:
+            self._show_toast(
+                f"文件文本过长（{len(text):,} 字符），上限 {MAX_INPUT_CHARS:,} 字符", "error")
             return
         self._raw_text = text
         self._input_pane.set_view_mode("原文")
@@ -688,7 +697,7 @@ class MainWindow(QMainWindow):
         if not path:
             return
         try:
-            if path.endswith(".xlsx"):
+            if path.lower().endswith(".xlsx"):
                 self._save_result_xlsx(path)
             else:
                 atomic_write_text(path, text)
@@ -792,7 +801,10 @@ class MainWindow(QMainWindow):
         self._poll_timer.stop()
         self._running = True
         self._start_time = time.time()
-        self._STOP_EVENT.clear()
+        # 每次运行都用新的停止事件：上一轮被停止的线程还在收尾时，
+        # 清空同一个事件会让它误以为"继续跑"，与新任务抢 GPU/CPU
+        self._STOP_EVENT = threading.Event()
+        stop_event = self._STOP_EVENT
         self._msg_queue = queue.Queue()
         self._seg_steps = {}
         self._seg_results = {}
@@ -819,14 +831,14 @@ class MainWindow(QMainWindow):
         thread = threading.Thread(
             target=self._run_translate,
             args=(self._raw_text, rounds, pivot_langs, threshold, mode, excluded,
-                  self._split_puncts),
+                  self._split_puncts, stop_event),
             daemon=True)
         thread.start()
         self._poll_timer.start()
 
     def _run_translate(self, text: str, rounds: int, pivot_langs: list[str],
                        threshold: int, random_mode: str, excluded: list[str],
-                       split_puncts: str) -> None:
+                       split_puncts: str, stop_event: threading.Event) -> None:
         q = self._msg_queue
         if q is None:
             return
@@ -834,8 +846,8 @@ class MainWindow(QMainWindow):
             for msg in grass_translate(
                     text, rounds, pivot_langs, self._final_lang, threshold,
                     random_mode=random_mode, excluded_langs=excluded,
-                    split_puncts=split_puncts, stop_event=self._STOP_EVENT):
-                if self._STOP_EVENT.is_set():
+                    split_puncts=split_puncts, stop_event=stop_event):
+                if stop_event.is_set():
                     q.put(("aborted",))
                     return
                 q.put(msg)
@@ -844,12 +856,17 @@ class MainWindow(QMainWindow):
 
     def _stop(self) -> None:
         self._STOP_EVENT.set()
+        running = self._running
         self._running = False
         self._poll_timer.stop()
         self._set_params_enabled(True)
         self._control.set_start("▶ 开始翻译", True)
         self._control.set_status("已停止", "secondary")
         self._set_title()
+        # 停止后轮询定时器已经停掉，队列里剩下的消息（含已完成的段）不会再被处理，
+        # 已翻译出的部分需要在这里直接落历史，否则这次结果会彻底丢掉
+        if running and self._seg_results:
+            self._add_history_entry(stopped=True)
 
     def _poll_queue(self) -> None:
         if not self._running or self._msg_queue is None:
@@ -969,6 +986,9 @@ class MainWindow(QMainWindow):
             self._STOP_EVENT.set()
             self._poll_timer.stop()
             self._input_debounce.stop()
+            # 关窗时同样把已翻译出的部分落到历史，避免这轮结果白跑
+            if self._running and self._seg_results:
+                self._add_history_entry(stopped=True)
             self._save_history()
         finally:
             event.accept()

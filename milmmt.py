@@ -65,6 +65,24 @@ def model_path() -> str:
     return _MODEL_PATH
 
 
+def has_safetensors(model_dir: str) -> bool:
+    """目录内是否有 safetensors 权重"""
+    try:
+        return any(name.endswith(".safetensors") for name in os.listdir(model_dir))
+    except OSError:
+        return False
+
+
+def weights_kwargs(model_dir: str) -> dict:
+    """权重加载参数
+
+    目录内只要有 .safetensors，就强制 use_safetensors=True，绝不让 transformers
+    退回到 .bin 的 pickle 反序列化（那条路径可被恶意权重文件用来执行任意代码）。
+    只有纯 .bin 的老权重才放行，此时由 torch>=2.6 的 weights_only 默认值兜底。
+    """
+    return {"use_safetensors": True} if has_safetensors(model_dir) else {}
+
+
 def model_label() -> str:
     """界面显示用的模型名"""
     return f"MiLMMT-46 · {os.path.basename(os.path.normpath(_MODEL_PATH))}"
@@ -106,7 +124,7 @@ def transformers():
         except ImportError as exc:
             raise ImportError(
                 "缺少依赖 transformers：请执行 pip install -r requirements.txt"
-                "（MiLMMT-46 需要 transformers>=4.57）") from exc
+                "（MiLMMT-46 需要 transformers>=5.10）") from exc
         _TRANSFORMERS = (AutoTokenizer, AutoModelForCausalLM)
     return _TRANSFORMERS
 
@@ -148,13 +166,14 @@ def get_model(device: str) -> Tuple[object, object]:
                 tokenizer = AutoTokenizer.from_pretrained(
                     tokenizer_dir(_MODEL_PATH), **load_kwargs)
                 dtype = _dtype(device)
+                weights = dict(load_kwargs, **weights_kwargs(_MODEL_PATH))
                 try:
                     model = AutoModelForCausalLM.from_pretrained(
-                        _MODEL_PATH, dtype=dtype, low_cpu_mem_usage=True, **load_kwargs)
+                        _MODEL_PATH, dtype=dtype, low_cpu_mem_usage=True, **weights)
                 except TypeError:
                     # 兼容仍使用 torch_dtype 参数的旧版 transformers
                     model = AutoModelForCausalLM.from_pretrained(
-                        _MODEL_PATH, torch_dtype=dtype, low_cpu_mem_usage=True, **load_kwargs)
+                        _MODEL_PATH, torch_dtype=dtype, low_cpu_mem_usage=True, **weights)
                 model.to(device)
                 model.eval()
                 _TOKENIZER, _MODEL, _LOADED_DEVICE = tokenizer, model, device

@@ -23,6 +23,28 @@ def is_ascii(path: str) -> bool:
         return False
 
 
+def _prepare_mirror_dir(mirror: str) -> bool:
+    """准备镜像目录：必须是自建的真实目录，且尽量收紧到仅本人可访问
+
+    临时目录在多用户机器上可能由他人预先创建同名目录/软链接，
+    进而塞进伪造的 tokenizer.json、chat_template.jinja。这里拒绝软链接，
+    并把目录权限收到 0700（Windows 上是无害的近似处理）。
+    """
+    if os.path.islink(mirror):
+        return False
+    try:
+        os.makedirs(mirror, mode=0o700, exist_ok=True)
+        if os.path.islink(mirror) or not os.path.isdir(mirror):
+            return False
+        try:
+            os.chmod(mirror, 0o700)
+        except OSError:
+            pass
+    except OSError:
+        return False
+    return True
+
+
 def mirrored_dir(model_dir: str, files, tag: str = "tok") -> str:
     """返回可用于加载分词器的目录
 
@@ -35,12 +57,15 @@ def mirrored_dir(model_dir: str, files, tag: str = "tok") -> str:
     digest = hashlib.sha1(os.path.abspath(model_dir).encode("utf-8")).hexdigest()[:10]
     mirror = os.path.join(tempfile.gettempdir(), f"grass-tokenizer-{tag}-{digest}")
     try:
-        os.makedirs(mirror, exist_ok=True)
+        if not _prepare_mirror_dir(mirror):
+            return model_dir
         for name in files:
             src = os.path.join(model_dir, name)
             dst = os.path.join(mirror, name)
-            if os.path.exists(src) and (not os.path.exists(dst)
-                                        or os.path.getsize(src) != os.path.getsize(dst)):
+            # 只接受真实存在的普通文件（软链接解析后必须是文件），避免把目录读成内容
+            if not os.path.isfile(src):
+                continue
+            if not os.path.exists(dst) or os.path.getsize(src) != os.path.getsize(dst):
                 shutil.copyfile(src, dst)
     except OSError:
         return model_dir

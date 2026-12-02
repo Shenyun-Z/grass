@@ -111,10 +111,11 @@ def test_truncate_to_max_len():
 
 
 def test_has_safetensors(tmp_path):
-    assert engine._has_safetensors(str(tmp_path)) is False
+    import milmmt
+    assert milmmt.has_safetensors(str(tmp_path)) is False
     (tmp_path / "model.safetensors").write_bytes(b"")
-    assert engine._has_safetensors(str(tmp_path)) is True
-    assert engine._has_safetensors(str(tmp_path / "missing")) is False
+    assert milmmt.has_safetensors(str(tmp_path)) is True
+    assert milmmt.has_safetensors(str(tmp_path / "missing")) is False
 
 
 def test_resolve_language():
@@ -135,3 +136,11 @@ def test_resolve_language():
 ])
 def test_classify_translate_error(exc, fragment):
     assert fragment in engine.classify_translate_error(exc)
+
+
+# ===== 随机模式白名单（v2.1）=====
+def test_grass_translate_rejects_unknown_random_mode():
+    """未知随机模式不再静默按高强度随机执行"""
+    with pytest.raises(ValueError):
+        list(engine.grass_translate("abc", 2, ["英语"], "中文", random_mode="mid"))
+    assert engine.RANDOM_MODES == ("off", "low", "high")

@@ -84,3 +84,55 @@ def test_tokenizer_dir_mirrors_chinese_path(tmp_path):
     assert mirror.isascii()
     for name in milmmt.TOKENIZER_FILES:
         assert os.path.exists(os.path.join(mirror, name))
+
+
+# ===== 权重格式（v2.1：有 safetensors 就不许回落到 pickle）=====
+def test_weights_kwargs_prefers_safetensors(tmp_path):
+    assert milmmt.has_safetensors(str(tmp_path)) is False
+    assert milmmt.weights_kwargs(str(tmp_path)) == {}
+    (tmp_path / "model.safetensors").write_bytes(b"")
+    assert milmmt.has_safetensors(str(tmp_path)) is True
+    assert milmmt.weights_kwargs(str(tmp_path)) == {"use_safetensors": True}
+    assert milmmt.has_safetensors(str(tmp_path / "missing")) is False
+
+
+class _FakeTokenizer:
+    @staticmethod
+    def from_pretrained(path, **kwargs):
+        return object()
+
+
+class _FakeModel:
+    @staticmethod
+    def from_pretrained(path, **kwargs):
+        _FakeModel.calls.append(kwargs)
+
+        class _M:
+            def to(self, device):
+                return self
+
+            def eval(self):
+                return self
+
+        return _M()
+
+    calls = []
+
+
+def test_get_model_forces_safetensors_when_present(monkeypatch, tmp_path):
+    """目录里有 .safetensors 时，from_pretrained 必须收到 use_safetensors=True"""
+    model_dir = tmp_path / "m"
+    model_dir.mkdir()
+    (model_dir / "model.safetensors").write_bytes(b"")
+
+    monkeypatch.setattr(milmmt, "_MODEL_PATH", str(model_dir))
+    monkeypatch.setattr(milmmt, "_MODEL", None)
+    monkeypatch.setattr(milmmt, "_TOKENIZER", None)
+    monkeypatch.setattr(milmmt, "tokenizer_dir", lambda path: str(path))
+    monkeypatch.setattr(milmmt, "transformers", lambda: (_FakeTokenizer, _FakeModel))
+    monkeypatch.setattr(milmmt, "_dtype", lambda device: None)
+    _FakeModel.calls.clear()
+
+    milmmt.get_model("cpu")
+    assert _FakeModel.calls and _FakeModel.calls[0]["use_safetensors"] is True
+    assert _FakeModel.calls[0]["local_files_only"] is True

@@ -276,12 +276,14 @@ class PresetDialog(BaseDialog):
 class StepDetailDialog(BaseDialog):
     """段翻译过程：语言链 + 每步译文 + 一键回译中文"""
 
+    backStart = Signal(int)
     backDone = Signal(int, bool, str)
 
     def __init__(self, parent, seg_index: int, steps, final_lang: str):
         super().__init__(parent, f"段{seg_index + 1} 翻译过程", 820, 660, 540, 420)
         self._final_lang = final_lang
         self._rows: dict[int, tuple[QLabel, QPushButton]] = {}
+        self._steps: dict[int, tuple[str, str]] = {}
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(px(16), px(16), px(16), px(14))
@@ -353,6 +355,7 @@ class StepDetailDialog(BaseDialog):
                 back_row.addWidget(back_btn)
                 card.body().addLayout(back_row)
                 self._rows[i] = (back_lbl, back_btn)
+                self._steps[i] = (src, text)
 
             vbox.addWidget(card)
         vbox.addStretch(1)
@@ -363,9 +366,10 @@ class StepDetailDialog(BaseDialog):
         footer.addWidget(chip_button("关闭", self.reject))
         layout.addLayout(footer)
 
+        self.backStart.connect(self._on_back_start)
         self.backDone.connect(self._on_back_done)
 
-    def _back_translate(self, idx: int, text: str, src: str) -> None:
+    def _on_back_start(self, idx: int) -> None:
         row = self._rows.get(idx)
         if row is None:
             return
@@ -373,6 +377,11 @@ class StepDetailDialog(BaseDialog):
         btn.setEnabled(False)
         btn.setText("翻译中...")
         label.setText("⏳ 正在回译...")
+
+    def _back_translate(self, idx: int, text: str, src: str) -> None:
+        if idx not in self._rows:
+            return
+        self.backStart.emit(idx)
 
         def run():
             try:
@@ -393,6 +402,7 @@ class StepDetailDialog(BaseDialog):
             label.setText(f"↩ {text}")
             label.setStyleSheet(f"color: {COLORS['info']};")
             btn.setText("已回译")
+            btn.setEnabled(False)
         else:
             label.setText(f"回译失败: {text}")
             label.setStyleSheet(f"color: {COLORS['error']};")
@@ -400,9 +410,27 @@ class StepDetailDialog(BaseDialog):
             btn.setEnabled(True)
 
     def _back_translate_all(self) -> None:
-        for idx, (_label, btn) in self._rows.items():
-            if btn.isEnabled():
-                btn.click()
+        """一键回译剩余步骤
+
+        以前是逐个 click，等于同时开 N 个线程调同一个模型：CPU 上互相抢线程、
+        GPU 上直接显存翻倍。这里改成单线程串行执行，结果仍逐条回到界面。
+        """
+        pending = [(idx, src, text) for idx, (src, text) in self._steps.items()
+                   if idx in self._rows and self._rows[idx][1].isEnabled()]
+        if not pending:
+            return
+        from engine import translate_once
+
+        def run():
+            for idx, src, text in pending:
+                self.backStart.emit(idx)
+                try:
+                    result = translate_once(text, src, "中文")
+                    self.backDone.emit(idx, True, result)
+                except Exception as exc:  # noqa: BLE001
+                    self.backDone.emit(idx, False, str(exc))
+
+        threading.Thread(target=run, daemon=True).start()
 
 
 class DeleteConfigDialog(BaseDialog):

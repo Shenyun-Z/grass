@@ -52,3 +52,50 @@ def test_fix_null_streams_noop_outside_frozen(monkeypatch):
     before = sys.stdout
     main._fix_null_streams()
     assert sys.stdout is before
+
+
+# ===== 分词器镜像加固（v2.1）=====
+def test_mirror_refuses_symlink(monkeypatch, tmp_path):
+    """临时目录里被他人预先放好的软链接目录不能被当成镜像目录使用"""
+    import hashlib
+    import pathmirror
+
+    model_dir = tmp_path / "模型"
+    model_dir.mkdir()
+    (model_dir / "tokenizer.json").write_text("{}", encoding="utf-8")
+
+    fake_tmp = tmp_path / "tmp"
+    fake_tmp.mkdir()
+    digest = hashlib.sha1(str(model_dir.absolute()).encode("utf-8")).hexdigest()[:10]
+    mirror = fake_tmp / f"grass-tokenizer-tok-{digest}"
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    try:
+        mirror.symlink_to(elsewhere, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        import pytest
+        pytest.skip("当前平台不支持创建目录软链接")
+
+    monkeypatch.setattr(pathmirror.tempfile, "gettempdir", lambda: str(fake_tmp))
+    assert pathmirror.mirrored_dir(str(model_dir), ("tokenizer.json",)) == str(model_dir)
+    assert not (elsewhere / "tokenizer.json").exists()
+
+
+def test_mirror_dir_is_private(monkeypatch, tmp_path):
+    import hashlib
+    import stat
+
+    import pathmirror
+
+    model_dir = tmp_path / "模型"
+    model_dir.mkdir()
+    (model_dir / "tokenizer.json").write_text("{}", encoding="utf-8")
+    fake_tmp = tmp_path / "tmp"
+    fake_tmp.mkdir()
+    monkeypatch.setattr(pathmirror.tempfile, "gettempdir", lambda: str(fake_tmp))
+    mirror = pathmirror.mirrored_dir(str(model_dir), ("tokenizer.json",))
+    digest = hashlib.sha1(str(model_dir.absolute()).encode("utf-8")).hexdigest()[:10]
+    assert mirror == str(fake_tmp / f"grass-tokenizer-tok-{digest}")
+    if os.name == "posix":
+        mode = stat.S_IMODE(os.stat(mirror).st_mode)
+        assert mode & 0o077 == 0

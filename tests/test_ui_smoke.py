@@ -197,3 +197,101 @@ def test_strip_space_preview_is_read_only(qapp, monkeypatch, tmp_path):
         assert not window._input_pane._box.isReadOnly()
     finally:
         window.close()
+
+
+def test_stop_keeps_partial_result_in_history(qapp, monkeypatch, tmp_path):
+    """停止后队列不再被轮询，已翻译出的部分必须直接落历史"""
+    monkeypatch.setenv("GRASS_SKIP_MODEL_LOAD", "1")
+    monkeypatch.setenv("GRASS_DATA_DIR", str(tmp_path))
+    from grass_ui.mainwindow import MainWindow
+
+    window = MainWindow()
+    try:
+        window._raw_text = "第一段。第二段。"
+        window._on_input_change()
+        window._running = True
+        window._start_time = 1.0
+        window._seg_results = {0: "第一段译文"}
+        window._stop()
+        assert window._running is False
+        assert len(window._history) == 1
+        assert window._history[0]["stopped"] is True
+        assert window._history[0]["seg_results"][0] == "第一段译文"
+    finally:
+        window.close()
+
+
+def test_start_resets_stop_event(qapp, monkeypatch, tmp_path):
+    """再次开始时必须换新的停止事件，否则上一轮被停掉的线程会被复活"""
+    monkeypatch.setenv("GRASS_SKIP_MODEL_LOAD", "1")
+    monkeypatch.setenv("GRASS_DATA_DIR", str(tmp_path))
+    from grass_ui.mainwindow import MainWindow
+
+    window = MainWindow()
+    try:
+        window._model_ready = True
+        monkeypatch.setattr(window, "_run_translate", lambda *a, **k: None)
+        window._raw_text = "一句话。"
+        window._on_input_change()
+        old = window._STOP_EVENT
+        old.set()
+        window._start()
+        assert window._STOP_EVENT is not old
+        assert window._STOP_EVENT.is_set() is False
+        window._stop()
+    finally:
+        window.close()
+
+
+def test_oversize_text_rejected(qapp, monkeypatch, tmp_path):
+    """超过字符上限的读入要被拒绝，避免分段把界面拖死"""
+    import grass_ui.mainwindow as mw
+
+    monkeypatch.setenv("GRASS_SKIP_MODEL_LOAD", "1")
+    monkeypatch.setenv("GRASS_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(mw, "MAX_INPUT_CHARS", 10)
+    window = mw.MainWindow()
+    try:
+        text_file = tmp_path / "big.txt"
+        text_file.write_text("一二三四五六七八九十十一", encoding="utf-8")
+        window._set_input_text_from_file(str(text_file))
+        assert window._input_pane.text() == ""
+        assert window._raw_text == ""
+    finally:
+        window.close()
+
+
+def test_back_translate_all_is_serial(qapp, monkeypatch):
+    """一键回译必须串行跑模型，不能同时开 N 个线程抢显存/CPU"""
+    import threading
+    import time
+
+    import engine
+    from grass_ui.dialogs import StepDetailDialog
+
+    state = {"active": 0, "peak": 0}
+    lock = threading.Lock()
+
+    def fake_translate(text, src, tgt):
+        with lock:
+            state["active"] += 1
+            state["peak"] = max(state["peak"], state["active"])
+        time.sleep(0.05)
+        with lock:
+            state["active"] -= 1
+        return f"{text}-中文"
+
+    monkeypatch.setattr(engine, "translate_once", fake_translate)
+    steps = [("中文", "英语", "hello"), ("英语", "法语", "bonjour"), ("法语", "中文", "salut")]
+    dialog = StepDetailDialog(None, 0, steps, "中文")
+    try:
+        dialog._back_translate_all()
+        deadline = time.time() + 5
+        while time.time() < deadline and any(
+                btn.text() != "已回译" for _, btn in dialog._rows.values()):
+            qapp.processEvents()
+            time.sleep(0.01)
+        assert state["peak"] == 1
+        assert all(btn.text() == "已回译" for _, btn in dialog._rows.values())
+    finally:
+        dialog.close()

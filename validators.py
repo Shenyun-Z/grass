@@ -11,6 +11,8 @@ import tempfile
 
 # 单个文本文件的读取上限（防止误选超大文件导致界面卡死）
 MAX_INPUT_BYTES = 8 * 1024 * 1024
+# 单次读入的字符上限（粘贴/文件统一），避免超长文本把分段与界面拖死
+MAX_INPUT_CHARS = 2_000_000
 # 配置名长度上限
 MAX_CONFIG_NAME_LEN = 40
 # Windows / POSIX 路径分隔符与文件名非法字符
@@ -91,13 +93,21 @@ def read_text_file(path, max_bytes=MAX_INPUT_BYTES):
 
 # ===== 原子写入 =====
 def atomic_write_text(path, text, encoding="utf-8"):
-    """先写临时文件再整体替换，避免中途失败留下半截文件"""
+    """先写临时文件再整体替换，避免中途失败留下半截文件
+
+    写入完成后尽量把权限收到 0600：history.json 里是用户原文与译文，
+    多用户机器上不应被同机其他账号读到（Windows 上为无副作用的近似处理）。
+    """
     directory = os.path.dirname(os.path.abspath(path)) or "."
     fd, tmp_path = tempfile.mkstemp(dir=directory, prefix=".tmp-", suffix=".part")
     try:
         with os.fdopen(fd, "w", encoding=encoding) as f:
             f.write(text)
         os.replace(tmp_path, path)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
     except Exception:
         try:
             os.remove(tmp_path)
