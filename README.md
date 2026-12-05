@@ -1,5 +1,7 @@
 # 生草机 (Grass Machine)
 
+![CI](https://github.com/Shenyun-Z/grass/actions/workflows/ci.yml/badge.svg)
+
 多语种中转翻译，制造"生草"文本。当前版本：**v2.1**（`python main.py --version` 可查看）。
 
 > **v2.1（2026-12 例行维护）**：安全与稳定性修复，不改变界面与用法。
@@ -98,7 +100,9 @@ python main.py
 >
 > 提示：翻译完成后默认**不自动覆盖剪贴板**。若需完成后自动复制结果，勾选控制栏"完成后自动复制"开关。
 >
-> 提示：历史记录会持久化到本地 `history.json`，程序退出后重新打开仍可回看。
+> 提示：历史记录会持久化到本地 `history.json`，程序退出后重新打开仍可回看；总量超过约 400 万字符时自动丢弃最旧记录，避免文件无限膨胀。
+>
+> 提示：仓库已配 GitHub Actions（`.github/workflows/ci.yml`），每次推送自动离屏跑全部用例并做 `--version` 冒烟。
 
 ## 翻译模式
 
@@ -142,7 +146,7 @@ v1.x 的卡顿来自「一个 Canvas 里塞整棵控件树 + 每段一套卡片�
 
 ```bash
 pip install -r requirements-dev.txt
-pytest            # 100 个用例：分段/语言链/提示词/输出清理/配置名/历史规整/文件读取/权重格式/界面冒烟
+pytest            # 104 个用例：分段/语言链/提示词/输出清理/配置名/历史规整/文件读取/权重格式/界面冒烟
 ```
 
 界面测试用 `QT_QPA_PLATFORM=offscreen` 离屏运行，不需要显示器；也不会加载真实模型权重
