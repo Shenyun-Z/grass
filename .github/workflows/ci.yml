@@ -18,6 +18,13 @@ jobs:
           python-version: "3.12"
           cache: pip
 
+      # 离屏 Qt 仍然需要 EGL/GL 等系统库，GitHub 的 runner 默认没装
+      - name: Install Qt system libs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1 libglib2.0-0
+
       # 测试不加载真实模型，也不需要 torch/transformers（模型层全部被 stub）
       - name: Install test deps
         run: |
