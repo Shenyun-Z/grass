@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QEasingCurve, Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel,
                                QPlainTextEdit, QProgressBar, QPushButton,
                                QScrollArea, QSizePolicy, QStackedWidget,
@@ -737,11 +738,21 @@ class ResultPane(Card):
         self._text.clear()
 
     def append_text(self, text: str) -> None:
-        cursor = self._text.textCursor()
-        cursor.movePosition(cursor.MoveOperation.End)
+        """追加一段结果
+
+        只在用户本来就停在底部时自动跟随；用户往上翻着看的时候不要把他拽回来，
+        所以这里用一个独立的光标写文档，不移动用户的光标与滚动位置。
+        """
+        bar = self._text.verticalScrollBar()
+        at_bottom = bar.value() >= bar.maximum() - 4
+        old_value = bar.value()
+        cursor = QTextCursor(self._text.document())
+        cursor.movePosition(QTextCursor.MoveOperation.End)
         cursor.insertText(text)
-        self._text.setTextCursor(cursor)
-        self._text.ensureCursorVisible()
+        if at_bottom:
+            bar.setValue(bar.maximum())
+        else:
+            bar.setValue(old_value)
 
     def set_text(self, text: str) -> None:
         self._text.setPlainText(text)

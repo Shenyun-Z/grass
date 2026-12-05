@@ -22,6 +22,9 @@ _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 # 历史记录中必须存在的字段类型
 _STR_FIELDS = ("date", "time", "input", "result", "elapsed")
+# 历史记录总字符预算：输入 200 万字符上限 × 20 条会写出 40MB 以上的 JSON，
+# 这里超过预算就丢最旧记录，保证 history.json 不会越滚越大
+MAX_HISTORY_CHARS = 4_000_000
 
 
 # ===== 配置名 =====
@@ -221,6 +224,19 @@ def normalize_history(records, limit=20):
         valid.append(clean)
     valid = [r for r in valid if r is not None]
     return valid[-limit:] if limit and limit > 0 else valid
+
+
+def trim_history_size(records, max_chars=MAX_HISTORY_CHARS):
+    """按「输入 + 结果」的字符总量裁剪最旧记录，至少保留 1 条
+
+    历史记录会把整篇原文与译文都存下来，长文本连续跑几次就能把 JSON 撑到几十 MB，
+    而每次翻译结束都会同步重写整个文件。这里给总量设预算，超了就丢最旧的。
+    """
+    total = sum(len(r.get("input", "")) + len(r.get("result", "")) for r in records)
+    while len(records) > 1 and total > max_chars:
+        dropped = records.pop(0)
+        total -= len(dropped.get("input", "")) + len(dropped.get("result", ""))
+    return records
 
 
 def next_history_id(records):

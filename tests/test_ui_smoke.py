@@ -295,3 +295,20 @@ def test_back_translate_all_is_serial(qapp, monkeypatch):
         assert all(btn.text() == "已回译" for _, btn in dialog._rows.values())
     finally:
         dialog.close()
+
+
+def test_append_text_keeps_scroll_when_user_scrolled_up(qapp):
+    """用户往上翻看旧结果时，新段追加不能把视图拽回底部"""
+    from grass_ui.panes import ResultPane
+
+    pane = ResultPane()
+    pane.resize(600, 300)
+    pane.show()
+    pane.set_text("\n".join(f"第{i}行" for i in range(200)))
+    for _ in range(3):
+        qapp.processEvents()
+    bar = pane._text.verticalScrollBar()
+    bar.setValue(0)
+    pane.append_text("追加的一段")
+    assert bar.value() == 0
+    pane.close()

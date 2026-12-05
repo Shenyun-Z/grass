@@ -168,3 +168,26 @@ def test_atomic_write_is_private_on_posix(tmp_path):
     assert target.read_text(encoding="utf-8") == "{}"
     if os.name == "posix":
         assert stat.S_IMODE(os.stat(target).st_mode) & 0o077 == 0
+
+
+# ===== 历史总量预算（v2.1 追加）=====
+def test_trim_history_size_drops_oldest():
+    records = [{"input": "x" * 100, "result": "y" * 100} for _ in range(5)]
+    v.trim_history_size(records, max_chars=450)
+    assert len(records) == 2          # 每条约 200 字符，450 预算只放得下 2 条
+    assert records is not None
+
+
+def test_trim_history_size_keeps_at_least_one():
+    records = [{"input": "x" * 500, "result": "y" * 500}]
+    v.trim_history_size(records, max_chars=10)
+    assert len(records) == 1
+
+
+def test_normalize_history_survives_trim():
+    """裁剪后的历史仍能被 normalize_history 正常读取"""
+    records = [{"id": i, "date": "12-05", "time": "10:00:00", "input": "x" * 80,
+                "result": "y" * 80, "elapsed": "1秒"} for i in range(1, 6)]
+    trimmed = v.trim_history_size(records, max_chars=400)
+    normalized = v.normalize_history(trimmed, limit=20)
+    assert len(normalized) == len(trimmed) >= 1

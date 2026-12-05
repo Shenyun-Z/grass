@@ -25,7 +25,7 @@ from languages import DEFAULT_PIVOT_LANGS, resolve
 from validators import (atomic_write_text, clamp_rounds, dump_history,
                         escape_spreadsheet_cell, next_history_id,
                         normalize_history, read_text_file, sanitize_config_name,
-                        MAX_INPUT_CHARS)
+                        trim_history_size, MAX_INPUT_CHARS)
 from version import __version__
 
 from . import theme
@@ -609,6 +609,8 @@ class MainWindow(QMainWindow):
         self._history.append(record)
         while len(self._history) > self._history_limit:
             self._history.pop(0)
+        # 条数没超但单条很长时也可能撑爆 history.json，按字符预算再裁一次
+        trim_history_size(self._history)
         self._save_history()
         self._refresh_compare_sources()
         if self._result_view == "对照":
