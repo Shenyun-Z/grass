@@ -74,6 +74,7 @@ class MainWindow(QMainWindow):
         self._start_time = 0.0
         self._msg_queue: queue.Queue | None = None
         self._STOP_EVENT = threading.Event()
+        self._worker: threading.Thread | None = None
         self._final_lang = "中文"
 
         # 历史记录（文件格式与 v1.x 兼容）
@@ -830,11 +831,15 @@ class MainWindow(QMainWindow):
         mode = RANDOM_MODES.get(self._params_pane.random_mode(), "off")
         excluded = self._excluded_langs if mode != "off" else []
 
+        # 非 daemon：翻译途中关窗时，解释器会等这次推理结束再退出。
+        # daemon 线程被强行切断会在 torch 析构时 terminate（exit 134），
+        # 表现为关窗瞬间崩溃；非 daemon 最多让进程多留一次推理的时间。
         thread = threading.Thread(
             target=self._run_translate,
             args=(self._raw_text, rounds, pivot_langs, threshold, mode, excluded,
                   self._split_puncts, stop_event),
-            daemon=True)
+            daemon=False)
+        self._worker = thread
         thread.start()
         self._poll_timer.start()
 
@@ -1007,5 +1012,11 @@ class MainWindow(QMainWindow):
             if self._running and self._seg_results:
                 self._add_history_entry(stopped=True)
             self._save_history()
+            self._running = False
+            # 给 worker 一个短暂的收尾窗口（段间检查 stop_event 后即可退出）；
+            # 仍在单次推理中的话不等，由非 daemon 线程在退出时自然结束
+            worker = self._worker
+            if worker is not None and worker.is_alive() and worker is not threading.current_thread():
+                worker.join(1.5)
         finally:
             event.accept()

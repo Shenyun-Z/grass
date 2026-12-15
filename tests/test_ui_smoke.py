@@ -357,3 +357,52 @@ def test_error_resets_translating_segment(qapp, monkeypatch, tmp_path):
         assert window._running is False
     finally:
         window.close()
+
+
+def test_worker_thread_is_not_daemon(qapp, monkeypatch, tmp_path):
+    """翻译线程必须是非 daemon：翻译中关窗时不能把线程强行切断"""
+    monkeypatch.setenv("GRASS_SKIP_MODEL_LOAD", "1")
+    monkeypatch.setenv("GRASS_DATA_DIR", str(tmp_path))
+    from grass_ui.mainwindow import MainWindow
+
+    window = MainWindow()
+    try:
+        monkeypatch.setattr(window, "_run_translate", lambda *a, **k: None)
+        window._raw_text = "一句话。"
+        window._on_input_change()
+        window._start()
+        assert window._worker is not None
+        assert window._worker.daemon is False
+        window._worker.join(2)
+        window._stop()
+    finally:
+        window.close()
+
+
+def test_close_event_joins_running_worker(qapp, monkeypatch, tmp_path):
+    """关窗时 Worker 还活着，要给它一个有界收尾并落历史"""
+    monkeypatch.setenv("GRASS_SKIP_MODEL_LOAD", "1")
+    monkeypatch.setenv("GRASS_DATA_DIR", str(tmp_path))
+    from grass_ui.mainwindow import MainWindow
+
+    class _FakeWorker:
+        def __init__(self):
+            self.joined = []
+
+        def is_alive(self):
+            return True
+
+        def join(self, timeout=None):
+            self.joined.append(timeout)
+
+    window = MainWindow()
+    try:
+        fake = _FakeWorker()
+        window._worker = fake
+        window._running = True
+        window._seg_results = {0: "半截译文"}
+        window.close()
+        assert fake.joined and fake.joined[0] is not None
+        assert window._history and window._history[-1]["stopped"] is True
+    finally:
+        window.close()
