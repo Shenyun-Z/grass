@@ -349,10 +349,6 @@ class LangsPane(Card):
         self._height_timer.setInterval(0)
         self._height_timer.timeout.connect(self._refresh_height)
 
-        self._langs: list[str] = []
-        self._buttons: list[QPushButton] = []
-        self._last_width = 0
-
     # --- 数据 ---
     def set_langs(self, langs: list[str]) -> None:
         self._langs = list(langs)

@@ -312,3 +312,48 @@ def test_append_text_keeps_scroll_when_user_scrolled_up(qapp):
     pane.append_text("追加的一段")
     assert bar.value() == 0
     pane.close()
+
+
+def test_stop_resets_translating_segment(qapp, monkeypatch, tmp_path):
+    """停止后不能留下永远停在“翻译中”的段"""
+    monkeypatch.setenv("GRASS_SKIP_MODEL_LOAD", "1")
+    monkeypatch.setenv("GRASS_DATA_DIR", str(tmp_path))
+    from grass_ui.mainwindow import MainWindow
+
+    window = MainWindow()
+    try:
+        window._raw_text = "第一段。第二段。"
+        window._params_pane.set_threshold(5)
+        window._on_input_change()
+        window._running = True
+        window._msg_queue = __import__("queue").Queue()
+        window._handle_msg(("step", 0, 0, "中文", "英语", "x"))
+        assert window._seg_states[0] == "translating"
+        window._stop()
+        assert window._seg_states[0] == "waiting"
+        from grass_ui.splitview import ROLE_STATE
+        idx = window._split_pane.model.index(0, 0)
+        assert window._split_pane.model.data(idx, ROLE_STATE) == "waiting"
+    finally:
+        window.close()
+
+
+def test_error_resets_translating_segment(qapp, monkeypatch, tmp_path):
+    """出错时同样不能把段卡在“翻译中”"""
+    monkeypatch.setenv("GRASS_SKIP_MODEL_LOAD", "1")
+    monkeypatch.setenv("GRASS_DATA_DIR", str(tmp_path))
+    from grass_ui.mainwindow import MainWindow
+
+    window = MainWindow()
+    try:
+        window._raw_text = "第一段。"
+        window._params_pane.set_threshold(5)
+        window._on_input_change()
+        window._running = True
+        window._msg_queue = __import__("queue").Queue()
+        window._handle_msg(("step", 0, 0, "中文", "英语", "x"))
+        window._handle_msg(("error", "模拟失败"))
+        assert window._seg_states[0] == "waiting"
+        assert window._running is False
+    finally:
+        window.close()

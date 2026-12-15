@@ -27,11 +27,13 @@ def _fix_null_streams() -> None:
 
 
 def main() -> int:
+    # 必须先修空流：--windowed 打包后 sys.stdout 是 None，下面的 print 会直接抛
+    # AttributeError，表现为 grass.exe --version 静默退出
+    _fix_null_streams()
+
     if "--version" in sys.argv:
         print(f"grass v{__version__}")
         return 0
-
-    _fix_null_streams()
 
     from grass_ui.app import run
 

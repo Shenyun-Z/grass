@@ -191,3 +191,28 @@ def test_normalize_history_survives_trim():
     trimmed = v.trim_history_size(records, max_chars=400)
     normalized = v.normalize_history(trimmed, limit=20)
     assert len(normalized) == len(trimmed) >= 1
+
+
+# ===== Windows 保留设备名（v2.1 追加）=====
+@pytest.mark.parametrize("name", ["CON", "con", "NUL", "PRN", "AUX", "COM1", "com9",
+                                  "LPT1", "CON.json", "con .txt", "NUL "])
+def test_sanitize_rejects_windows_reserved(name):
+    assert v.sanitize_config_name(name) is None
+
+
+@pytest.mark.parametrize("name", ["CONFIG", "COM10", "LPT0", "我的CON", "NULx"])
+def test_sanitize_allows_reserved_lookalikes(name):
+    assert v.sanitize_config_name(name) is not None
+
+
+# ===== UTF-16 文本文件（v2.1 追加：记事本“Unicode”另存）=====
+def test_read_text_file_utf16_le(tmp_path):
+    path = tmp_path / "u16.txt"
+    path.write_bytes("第一行\r\n第二行".encode("utf-16"))  # 带 BOM 的 LE
+    assert v.read_text_file(str(path)) == "第一行\n第二行"
+
+
+def test_read_text_file_utf16_be(tmp_path):
+    path = tmp_path / "u16be.txt"
+    path.write_bytes(b"\xfe\xff" + "段落".encode("utf-16-be"))
+    assert v.read_text_file(str(path)) == "段落"

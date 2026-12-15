@@ -1,2 +1,3 @@
 -r requirements.txt
-pytest>=8
+# pytest<9.0.3 有临时目录处理漏洞（GHSA-6w46-j5rx-g56g），测试环境的修复下限
+pytest>=9.0.3

@@ -18,6 +18,11 @@ MAX_CONFIG_NAME_LEN = 40
 # Windows / POSIX 路径分隔符与文件名非法字符
 _ILLEGAL_NAME_CHARS = set('\\/:*?"<>|\r\n\t')
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+# Windows 保留设备名：即使带扩展名也打不开（CON.json 同样非法）
+_WINDOWS_RESERVED = frozenset(
+    ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
+    + [f"{p}{i}" for p in ("COM", "LPT") for i in range(1, 10)]
+    + [f"COM{i}" for i in ("¹", "²", "³")])
 # 会触发 Excel/CSV 公式解释的前缀字符
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 # 历史记录中必须存在的字段类型
@@ -31,7 +36,8 @@ MAX_HISTORY_CHARS = 4_000_000
 def sanitize_config_name(name):
     """把用户输入的配置名转成安全的文件名主干
 
-    拒绝空名、路径分隔符、控制字符、`.` / `..`、首尾点号与超长名称；
+    拒绝空名、路径分隔符、控制字符、`.` / `..`、首尾点号、超长名称与
+    Windows 保留设备名（CON/PRN/AUX/NUL/COM1-9/LPT1-9）；
     非法时返回 None，由调用方提示用户。
     """
     if not isinstance(name, str):
@@ -44,6 +50,10 @@ def sanitize_config_name(name):
     if cleaned in (".", "..") or cleaned.startswith("."):
         return None
     if len(cleaned) > MAX_CONFIG_NAME_LEN:
+        return None
+    # 只比较第一个点号之前的部分：CON / CON.json 在 Windows 上都非法
+    stem = cleaned.split(".", 1)[0].rstrip(" ").upper()
+    if stem in _WINDOWS_RESERVED:
         return None
     return cleaned
 
@@ -73,25 +83,32 @@ def clamp_threshold(value, default=20):
 def read_text_file(path, max_bytes=MAX_INPUT_BYTES):
     """安全读取文本文件
 
+    编码按 BOM 优先、其次 UTF-8、最后 GBK 的顺序尝试。Windows 记事本的
+    "Unicode" 另存就是带 BOM 的 UTF-16 LE，不认 BOM 时会被误判成 GBK 乱码。
+
     Raises:
-        ValueError: 文件过大、不是普通文件、或无法按 UTF-8/GBK 解码
+        ValueError: 文件过大、不是普通文件、或无法按 UTF-8/UTF-16/GBK 解码
         OSError: 文件不存在或无读取权限
     """
     if not os.path.isfile(path):
         raise ValueError("目标不是普通文件")
     size = os.path.getsize(path)
     if size > max_bytes:
-        raise ValueError(f"文件过大（{size / 1024 / 1024:.1f} MB），上限 {max_bytes // 1024 / 1024:.0f} MB")
+        raise ValueError(f"文件过大（{size / 1024 / 1024:.1f} MB），上限 {max_bytes // 1024 // 1024} MB")
     with open(path, "rb") as f:
         raw = f.read()
-    for encoding in ("utf-8-sig", "gbk"):
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        encodings = ("utf-16",)
+    else:
+        encodings = ("utf-8-sig", "gbk")
+    for encoding in encodings:
         try:
             text = raw.decode(encoding)
         except UnicodeDecodeError:
             continue
         # 统一换行：Windows 文本常带 CRLF，直接返回会让分段/导出在跨平台时不一致
         return text.replace("\r\n", "\n").replace("\r", "\n")
-    raise ValueError("无法识别文件编码（仅支持 UTF-8 / GBK 文本）")
+    raise ValueError("无法识别文件编码（支持 UTF-8 / UTF-16 / GBK 文本）")
 
 
 # ===== 原子写入 =====

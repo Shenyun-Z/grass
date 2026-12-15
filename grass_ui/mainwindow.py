@@ -865,10 +865,22 @@ class MainWindow(QMainWindow):
         self._control.set_start("▶ 开始翻译", True)
         self._control.set_status("已停止", "secondary")
         self._set_title()
+        self._reset_translating_states()
+        self._progress.set_step("")
         # 停止后轮询定时器已经停掉，队列里剩下的消息（含已完成的段）不会再被处理，
         # 已翻译出的部分需要在这里直接落历史，否则这次结果会彻底丢掉
         if running and self._seg_results:
             self._add_history_entry(stopped=True)
+
+    def _reset_translating_states(self) -> None:
+        """把仍标记为"翻译中"的段复位成等待
+
+        停止/出错时轮询已经停了，正在翻的那段不会再收到 segment 消息，
+        不复位就会一直停在黄色"翻译中"状态，看起来像卡住。
+        """
+        for si, state in list(self._seg_states.items()):
+            if state == "translating":
+                self._update_seg_state(si, "waiting")
 
     def _poll_queue(self) -> None:
         if not self._running or self._msg_queue is None:
@@ -936,6 +948,7 @@ class MainWindow(QMainWindow):
             self._control.set_start("▶ 开始翻译", True)
             self._control.set_status("⏹ 已停止", "secondary")
             self._set_title()
+            self._reset_translating_states()
             if self._seg_results:
                 self._add_history_entry(stopped=True)
         elif kind == "error":
@@ -945,6 +958,8 @@ class MainWindow(QMainWindow):
             self._control.set_start("▶ 开始翻译", True)
             self._control.set_status(f"✗ 错误: {msg[1]}", "error")
             self._set_title("错误")
+            self._reset_translating_states()
+            self._progress.set_step("")
 
     def _update_seg_state(self, si: int, state: str) -> None:
         if not (0 <= si < len(self._segments)):

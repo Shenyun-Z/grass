@@ -99,3 +99,27 @@ def test_mirror_dir_is_private(monkeypatch, tmp_path):
     if os.name == "posix":
         mode = stat.S_IMODE(os.stat(mirror).st_mode)
         assert mode & 0o077 == 0
+
+
+def test_version_flag_survives_null_stdout(monkeypatch):
+    """--windowed 打包后 sys.stdout 是 None：--version 不能因此崩掉"""
+    import main
+
+    class _Sink:
+        def __init__(self):
+            self.data = ""
+
+        def write(self, s):
+            self.data += s
+
+        def flush(self):
+            pass
+
+    sink = _Sink()
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", os.path.join("C:\\", "grass", "grass.exe"),
+                        raising=False)
+    monkeypatch.setattr(sys, "stdout", sink)
+    monkeypatch.setattr(sys, "argv", ["grass.exe", "--version"])
+    assert main.main() == 0
+    assert sink.data.strip().startswith("grass v")
