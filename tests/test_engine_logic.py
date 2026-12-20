@@ -133,6 +133,8 @@ def test_resolve_language():
     (FileNotFoundError("模型路径不存在: ./milmmt_model"), "模型文件缺失"),
     (RuntimeError("CUDA out of memory"), "显存不足"),
     (ValueError("不支持的语言: xx -> yy"), "语言配置非法"),
+    (ValueError("GRASS_DTYPE 取值非法：fp8（仅支持 auto / float32 / bfloat16 / float16）"), "配置错误"),
+    (ValueError("GRASS_DEVICE 取值非法：tpu（仅支持 cpu / cuda）"), "配置错误"),
 ])
 def test_classify_translate_error(exc, fragment):
     assert fragment in engine.classify_translate_error(exc)

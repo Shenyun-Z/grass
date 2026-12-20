@@ -25,7 +25,7 @@ from languages import DEFAULT_PIVOT_LANGS, resolve
 from validators import (atomic_write_text, clamp_rounds, dump_history,
                         escape_spreadsheet_cell, next_history_id,
                         normalize_history, read_text_file, sanitize_config_name,
-                        trim_history_size, MAX_INPUT_CHARS)
+                        trim_history_size, MAX_INPUT_CHARS, MAX_SEGMENTS)
 from version import __version__
 
 from . import theme
@@ -66,6 +66,7 @@ class MainWindow(QMainWindow):
         self._raw_text = ""
         self._input_view = "原文"
         self._split_puncts = DEFAULT_SPLIT_PUNCTS
+        self._too_many_segments = False
         self._langs: list[str] = []
         self._excluded_langs: list[str] = ["英语"]
         self._result_view = "结果"
@@ -255,7 +256,24 @@ class MainWindow(QMainWindow):
         clean = _preprocess(self._raw_text)
         self._input_pane.set_char_count(len(clean))
         threshold = self._params_pane.threshold() or 20
-        self._segments = _split_by_threshold(clean, threshold, self._split_puncts)
+        segments = _split_by_threshold(clean, threshold, self._split_puncts)
+        if len(segments) > MAX_SEGMENTS:
+            # 预览列表对每一段都要算一次行高，段数过多会卡死主线程。
+            # 这里不把超量分段交给视图和翻译，只提示用户增大段字数或缩短文本。
+            first_time = not self._too_many_segments
+            self._too_many_segments = True
+            self._segments = []
+            self._seg_states = {}
+            self._split_pane.set_segments([])
+            self._split_pane.update_info()
+            self._progress.set_counter(self._split_pane.counter())
+            if first_time:
+                self._show_toast(
+                    f"分段过多（{len(segments):,} 段，上限 {MAX_SEGMENTS:,} 段）："
+                    f"请增大「段字数」或缩短文本", "error")
+            return
+        self._too_many_segments = False
+        self._segments = segments
         self._seg_states = {i: "waiting" for i in range(len(self._segments))}
         self._split_pane.set_segments(self._segments)
         self._split_pane.update_info()
@@ -630,6 +648,18 @@ class MainWindow(QMainWindow):
             self._history_delete(rec_id)
         elif action == "clear":
             self._history_clear()
+        elif action == "changed":
+            # 弹窗里的「删除此条 / 清空历史」直接改的是共享的 self._history，
+            # 关闭后必须补上落盘与对照源刷新，否则 history.json 里记录还在、
+            # 对照下拉框也仍然列着已删记录
+            self._after_history_change()
+
+    def _after_history_change(self) -> None:
+        """历史在别处被改动后：落盘、刷新对照源、必要时重绘对照视图"""
+        self._save_history()
+        self._refresh_compare_sources()
+        if self._result_view == "对照":
+            self._render_compare_view()
 
     def _history_compare(self, rec_id: int) -> None:
         rec = next((r for r in self._history if r["id"] == rec_id), None)
@@ -644,17 +674,11 @@ class MainWindow(QMainWindow):
 
     def _history_delete(self, rec_id: int) -> None:
         self._history[:] = [r for r in self._history if r["id"] != rec_id]
-        self._save_history()
-        self._refresh_compare_sources()
-        if self._result_view == "对照":
-            self._render_compare_view()
+        self._after_history_change()
 
     def _history_clear(self) -> None:
         self._history.clear()
-        self._save_history()
-        self._refresh_compare_sources()
-        if self._result_view == "对照":
-            self._render_compare_view()
+        self._after_history_change()
         self._show_toast("历史记录已清空")
 
     # ================= 结果视图 =================
@@ -800,6 +824,9 @@ class MainWindow(QMainWindow):
             return
         # 输入框有 150ms 去抖，开始时强制按最新文本重新分段
         self._on_input_change()
+        if self._too_many_segments:
+            self._control.set_status("⚠ 分段过多：请增大「段字数」或缩短文本", "warning")
+            return
 
         self._poll_timer.stop()
         self._running = True

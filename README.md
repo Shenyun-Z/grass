@@ -53,16 +53,22 @@ set GRASS_MODEL_PATH=D:\models\milmmt_model    # Windows
 export GRASS_MODEL_PATH=/path/to/milmmt_model  # Linux/macOS
 ```
 
-**设备与精度**：程序自动检测 CUDA，有显卡时用 GPU + bfloat16（不支持时退 float16）推理，CPU 则用 float32；每段翻译后自动释放显存缓存。也可用 `GRASS_DEVICE` 强制指定：
+**设备与精度**：程序自动检测 CUDA，有显卡时用 GPU + bfloat16（不支持时退 float16）推理；CPU 则按可用内存自动选精度——
+可用内存 ≥ 6GB 用 float32，不足 6GB（如 4GB 内存的小机器，float32 加载 1B 权重会被系统直接 OOM 杀掉且无任何报错）
+自动改用 bfloat16，内存减半、解码质量等价。每段翻译后自动释放显存缓存。也可用 `GRASS_DEVICE` 强制指定设备，
+用 `GRASS_DTYPE` 强制指定精度（可选 `auto`/`float32`/`bfloat16`/`float16`，也接受 `fp32`/`fp16`/`bf16`；默认 `auto`，非法取值会在状态栏报配置错误）：
 ```bash
-set GRASS_DEVICE=cpu    # 强制使用 CPU
-set GRASS_DEVICE=cuda   # 强制使用 GPU（无显卡时会报错）
+set GRASS_DEVICE=cpu        # 强制使用 CPU
+set GRASS_DEVICE=cuda       # 强制使用 GPU（无显卡时会报错）
+set GRASS_DTYPE=bfloat16    # 强制指定精度（默认 auto：CPU 按可用内存自动选）
 ```
 
 > 提示：MiLMMT-46 是解码器模型，逐 token 生成，CPU 上较慢；生草流程一次要跑几十上百次翻译，段落多时会明显等。
 >
 > **CPU 实测参考**（Ryzen 9 7950X / 32 线程 / 无 GPU / float32）：
 > 加载约 3 秒、单句 2.8–4.3 秒、3 轮中转约 14 秒、5 轮约 22 秒。
+>
+> **低内存实测参考**（2 核 / 4GB 内存 / 无 GPU / 自动 bfloat16）：加载约 22 秒；force float32 会被 OOM 杀掉，auto 可正常加载并完成翻译。
 
 ## Windows 免安装版（exe）
 
@@ -103,6 +109,8 @@ python main.py
 > 提示：翻译完成后默认**不自动覆盖剪贴板**。若需完成后自动复制结果，勾选控制栏"完成后自动复制"开关。
 >
 > 提示：历史记录会持久化到本地 `history.json`，程序退出后重新打开仍可回看；总量超过约 400 万字符时自动丢弃最旧记录，避免文件无限膨胀。
+>
+> 提示：单次文本最多 200 万字符、分段最多 20,000 段；段数超过上限时不会渲染预览也不会开始翻译，状态栏会提示增大「每段字数」或缩短文本。
 >
 > 提示：仓库已配 GitHub Actions（`.github/workflows/ci.yml`），每次推送自动离屏跑全部用例并做 `--version` 冒烟。
 
@@ -148,7 +156,7 @@ v1.x 的卡顿来自「一个 Canvas 里塞整棵控件树 + 每段一套卡片�
 
 ```bash
 pip install -r requirements-dev.txt
-pytest            # 125 个用例：分段/语言链/提示词/输出清理/配置名/历史规整/文件读取/权重格式/界面冒烟
+pytest            # 135 个用例：分段/语言链/提示词/输出清理/配置名/历史规整/文件读取/权重格式/界面冒烟
 ```
 
 界面测试用 `QT_QPA_PLATFORM=offscreen` 离屏运行，不需要显示器；也不会加载真实模型权重

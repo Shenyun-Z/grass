@@ -136,3 +136,51 @@ def test_get_model_forces_safetensors_when_present(monkeypatch, tmp_path):
     milmmt.get_model("cpu")
     assert _FakeModel.calls and _FakeModel.calls[0]["use_safetensors"] is True
     assert _FakeModel.calls[0]["local_files_only"] is True
+
+
+# ===== 推理精度选择（低内存 CPU 自动 bfloat16 / GRASS_DTYPE 覆盖）=====
+class _FakeCuda:
+    @staticmethod
+    def is_bf16_supported():
+        return True
+
+
+class _FakeTorch:
+    float32 = "float32"
+    float16 = "float16"
+    bfloat16 = "bfloat16"
+    cuda = _FakeCuda()
+
+
+def test_dtype_auto_cpu_follows_available_memory(monkeypatch):
+    """CPU 默认 auto：可用内存不足时用 bfloat16，充足时用 float32"""
+    monkeypatch.delenv("GRASS_DTYPE", raising=False)
+    monkeypatch.setattr(milmmt, "torch", lambda: _FakeTorch)
+    monkeypatch.setattr(milmmt, "available_memory_mb", lambda: 3000)
+    assert milmmt._dtype("cpu") == "bfloat16"
+    monkeypatch.setattr(milmmt, "available_memory_mb", lambda: 16000)
+    assert milmmt._dtype("cpu") == "float32"
+    monkeypatch.setattr(milmmt, "available_memory_mb", lambda: None)
+    assert milmmt._dtype("cpu") == "float32"
+
+
+def test_dtype_env_override(monkeypatch):
+    monkeypatch.setattr(milmmt, "torch", lambda: _FakeTorch)
+    monkeypatch.setattr(milmmt, "available_memory_mb", lambda: 1000)
+    for raw, expected in [("float32", "float32"), ("fp32", "float32"),
+                          ("bfloat16", "bfloat16"), ("bf16", "bfloat16"),
+                          ("float16", "float16"), ("auto", "bfloat16"),
+                          ("", "bfloat16")]:
+        monkeypatch.setenv("GRASS_DTYPE", raw)
+        assert milmmt._dtype("cpu") == expected
+
+
+def test_dtype_rejects_unknown(monkeypatch):
+    monkeypatch.setenv("GRASS_DTYPE", "fp8")
+    with pytest.raises(ValueError, match="GRASS_DTYPE"):
+        milmmt.dtype_choice()
+
+
+def test_available_memory_mb_positive_or_none():
+    value = milmmt.available_memory_mb()
+    assert value is None or value > 0

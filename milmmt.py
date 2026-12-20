@@ -25,6 +25,14 @@ import langdata
 import modelpath
 import pathmirror
 
+# 可选推理精度：auto 为默认（GPU 优先 bfloat16/float16；CPU 按可用内存选 float32/bfloat16）
+DTYPE_CHOICES = ("auto", "float32", "bfloat16", "float16")
+_DTYPE_ALIASES = {"fp32": "float32", "fp16": "float16", "bf16": "bfloat16"}
+# CPU 上 float32 加载 1B 权重约占 4.5GB 内存；可用物理内存不足该值时改用
+# bfloat16（约 2.3GB）。否则 4GB 这类小内存机器会被系统 OOM 直接杀进程，
+# 界面上只看到一直停在"加载模型中"，日志里什么都没有。
+CPU_FLOAT32_MIN_AVAIL_MB = 6144
+
 # 提示词 + 原文的总 token 上限（模型本身支持 32k，但 CPU 上要控制单次推理开销）
 MAX_INPUT_TOKENS = 512
 MAX_NEW_TOKENS = 512
@@ -139,9 +147,71 @@ def _quiet_transformers() -> None:
         pass
 
 
+def dtype_choice() -> str:
+    """读取 GRASS_DTYPE（默认 auto），非法取值抛 ValueError"""
+    raw = (os.environ.get("GRASS_DTYPE") or "auto").strip().lower()
+    raw = _DTYPE_ALIASES.get(raw, raw)
+    if raw not in DTYPE_CHOICES:
+        raise ValueError(
+            f"GRASS_DTYPE 取值非法：{raw or '(空)'}（仅支持 {' / '.join(DTYPE_CHOICES)}）")
+    return raw
+
+
+def available_memory_mb() -> Optional[int]:
+    """当前可用物理内存（MB）；取不到时返回 None
+
+    Linux 读 /proc/meminfo 的 MemAvailable（含可回收缓存），没有则退回 MemFree；
+    Windows 用 GlobalMemoryStatusEx 的 ullAvailPhys；
+    macOS 等取不到"可用量"的平台按总物理内存的 60% 保守估算。
+    """
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            class _MemoryStatusEx(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong),
+                            ("dwMemoryLoad", ctypes.c_ulong),
+                            ("ullTotalPhys", ctypes.c_ulonglong),
+                            ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong),
+                            ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong),
+                            ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
+            status = _MemoryStatusEx()
+            status.dwLength = ctypes.sizeof(status)
+            if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                return None
+            return int(status.ullAvailPhys // (1024 * 1024))
+        try:
+            with open("/proc/meminfo", "r", encoding="ascii", errors="ignore") as f:
+                values = {}
+                for line in f:
+                    key, _, rest = line.partition(":")
+                    values[key.strip()] = rest.strip()
+            for key in ("MemAvailable", "MemFree"):
+                if key in values and values[key]:
+                    return int(values[key].split()[0]) // 1024
+        except OSError:
+            pass
+        total = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+        return int(total * 0.6 // (1024 * 1024))
+    except Exception:
+        return None
+
+
 def _dtype(device: str):
-    """按设备选择推理精度：GPU 优先 bfloat16，CPU 用 float32"""
+    """按设备（与 CPU 可用内存）选择推理精度
+
+    GRASS_DTYPE 可强制指定 auto / float32 / bfloat16 / float16（也认 fp32 / bf16 / fp16）；
+    auto（默认）：GPU 支持 bfloat16 时用 bfloat16，否则 float16；
+    CPU 可用物理内存充足时用 float32，不足 CPU_FLOAT32_MIN_AVAIL_MB 时用 bfloat16。
+    """
     t = torch()
+    choice = dtype_choice()
+    if choice != "auto":
+        return getattr(t, choice)
     if device == "cuda":
         try:
             if t.cuda.is_bf16_supported():
@@ -149,6 +219,9 @@ def _dtype(device: str):
         except Exception:
             pass
         return t.float16
+    avail = available_memory_mb()
+    if avail is not None and avail < CPU_FLOAT32_MIN_AVAIL_MB:
+        return t.bfloat16
     return t.float32
 
 

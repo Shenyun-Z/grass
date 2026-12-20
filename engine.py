@@ -177,6 +177,8 @@ def classify_translate_error(exc: BaseException) -> str:
                 "（或将 GRASS_MODEL_PATH 指向本地模型目录）。")
     if isinstance(exc, ValueError) and ("不支持的语言" in msg or "语言代码" in msg):
         return f"语言配置非法：{msg} 请在语言选择中选用支持的语种。"
+    if "GRASS_DTYPE" in msg or "GRASS_DEVICE" in msg:
+        return f"配置错误：{msg}"
     if "out of memory" in lowered or "显存" in msg:
         return "显存不足（CUDA out of memory）：请关闭其他占用显存的程序，或设置 GRASS_DEVICE=cpu 改用 CPU 推理。"
     if isinstance(exc, ImportError) or "缺少依赖" in msg or "no module named" in lowered:

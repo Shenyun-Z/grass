@@ -406,3 +406,85 @@ def test_close_event_joins_running_worker(qapp, monkeypatch, tmp_path):
         assert window._history and window._history[-1]["stopped"] is True
     finally:
         window.close()
+
+
+def test_history_dialog_delete_persists_and_refreshes(qapp, monkeypatch, tmp_path):
+    """历史弹窗里删除 / 清空后：history.json 要落盘，对照源下拉框要同步刷新"""
+    import json
+
+    monkeypatch.setenv("GRASS_SKIP_MODEL_LOAD", "1")
+    monkeypatch.setenv("GRASS_DATA_DIR", str(tmp_path))
+    import grass_ui.mainwindow as mw
+    from grass_ui.dialogs import HistoryDialog
+
+    def sources(window):
+        combo = window._result_pane._source
+        return [combo.itemText(i) for i in range(combo.count())]
+
+    window = mw.MainWindow()
+    hp = tmp_path / "history.json"
+    try:
+        for text in ("译文一", "译文二"):
+            window._raw_text = "第一段。"
+            window._on_input_change()
+            window._seg_results = {0: text}
+            window._result_pane.set_text(text)
+            window._add_history_entry()
+        assert len(json.loads(hp.read_text("utf-8"))) == 2
+        assert len(sources(window)) == 3
+
+        class _DeleteOne(HistoryDialog):
+            def exec(self):
+                self._delete(self._history[-1])
+                self.reject()
+                return 0
+
+        monkeypatch.setattr(mw, "HistoryDialog", _DeleteOne)
+        window._open_history_dialog()
+        assert [r["result"] for r in window._history] == ["译文一"]
+        saved = json.loads(hp.read_text("utf-8"))
+        assert [r["result"] for r in saved] == ["译文一"]
+        assert len(sources(window)) == 2
+
+        class _ClearAll(HistoryDialog):
+            def exec(self):
+                self._clear()
+                self.reject()
+                return 0
+
+        monkeypatch.setattr(mw, "HistoryDialog", _ClearAll)
+        window._open_history_dialog()
+        assert window._history == []
+        assert json.loads(hp.read_text("utf-8")) == []
+        assert sources(window) == ["原文"]
+    finally:
+        window.close()
+
+
+def test_too_many_segments_is_guarded(qapp, monkeypatch, tmp_path):
+    """分段数超过上限时不能把几万段塞进预览列表卡死主线程，也不能开始翻译"""
+    import grass_ui.mainwindow as mw
+
+    monkeypatch.setenv("GRASS_SKIP_MODEL_LOAD", "1")
+    monkeypatch.setenv("GRASS_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(mw, "MAX_SEGMENTS", 5)
+    window = mw.MainWindow()
+    try:
+        window._model_ready = True
+        window._params_pane.set_threshold(5)
+        window._raw_text = "一二三四五，" * 6
+        window._on_input_change()
+        assert window._too_many_segments is True
+        assert window._segments == []
+        assert window._split_pane.model.total() == 0
+        window._start()
+        assert window._running is False
+        assert "分段过多" in window._control._status.text()
+
+        # 缩短文本后恢复正常分段
+        window._raw_text = "一二三。"
+        window._on_input_change()
+        assert window._too_many_segments is False
+        assert window._split_pane.model.total() == 1
+    finally:
+        window.close()
