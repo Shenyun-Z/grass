@@ -38,6 +38,30 @@ def test_split_without_puncts_uses_threshold():
 def test_split_threshold_floor():
     assert engine._split_by_threshold("ab", 0) == ["ab"]
 
+def test_split_oversized_sentence_with_trailing_punct_is_chunked():
+    """整段正文没有切分标点、只有末尾一个句号：不能整段塞成一段（超 512 token 会被静默截断）"""
+    text = "字" * 500 + "。"
+    segs = engine._split_by_threshold(text, 20)
+    assert "".join(segs) == text
+    assert len(segs) == 25
+    assert all(len(s) <= 21 for s in segs)
+    assert segs[-1] == "字" * 20 + "。"
+
+
+def test_split_oversized_mid_text_segment_chunked():
+    text = "第一句。" + "字" * 100 + "。"
+    segs = engine._split_by_threshold(text, 20)
+    assert "".join(segs) == text
+    assert len(segs) >= 5
+    assert all(len(s) <= 25 for s in segs)
+
+
+def test_split_long_punctuation_cluster_preserved():
+    text = "。" * 100
+    segs = engine._split_by_threshold(text, 20)
+    assert "".join(segs) == text
+    assert [len(s) for s in segs] == [20] * 5
+
 
 # ===== 完整流程 =====
 def test_grass_translate_emits_step_segment_done(monkeypatch):

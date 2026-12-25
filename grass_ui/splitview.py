@@ -65,17 +65,19 @@ class SegmentModel(QAbstractListModel):
         self._results = {}
         self._states = {i: "waiting" for i in range(len(self._segments))}
         # 每一行都打上新版本号，否则 delegate 的行高缓存会按旧内容复用，
-        # 长段落沿用短段落的单行高度，预览里就被裁成一行
-        self._revs = {i: self._rev for i in range(len(self._segments))}
+        # 长段落沿用短段落的单行高度，预览里就被裁成一行。
+        # 必须先自增再赋值：_touch() 会把被更新行的版本号设为当时的 _rev，
+        # 若这里直接用未自增的 _rev，上一轮最后被更新的那一行就会与缓存撞号。
         self._rev += 1
+        self._revs = {i: self._rev for i in range(len(self._segments))}
         self.endResetModel()
 
     def clear_results(self) -> None:
         self.beginResetModel()
         self._results = {}
         self._states = {i: "waiting" for i in range(len(self._segments))}
-        self._revs = {i: self._rev for i in range(len(self._segments))}
         self._rev += 1
+        self._revs = {i: self._rev for i in range(len(self._segments))}
         self.endResetModel()
 
     def _touch(self, row: int) -> None:

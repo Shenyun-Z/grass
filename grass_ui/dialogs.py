@@ -488,6 +488,9 @@ class HistoryDialog(BaseDialog):
         self._selected_id: int | None = None
         self.action: str | None = None
         self.target_id: int | None = None
+        # 与 action 分开记录「列表被删改过」：删完再点「对照查看」会把 action 改写成
+        # compare，只看 action 的话这次删除就不会落盘
+        self.dirty: bool = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(px(16), px(14), px(16), px(14))
@@ -623,6 +626,7 @@ class HistoryDialog(BaseDialog):
 
     def _delete(self, rec: dict) -> None:
         self._history[:] = [r for r in self._history if r["id"] != rec["id"]]
+        self.dirty = True
         self.action = "changed"
         self._selected_id = None
         self._rebuild()
@@ -632,6 +636,7 @@ class HistoryDialog(BaseDialog):
         if not self._history:
             return
         self._history.clear()
+        self.dirty = True
         self.action = "changed"
         self._selected_id = None
         self._rebuild()

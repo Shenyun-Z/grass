@@ -488,3 +488,209 @@ def test_too_many_segments_is_guarded(qapp, monkeypatch, tmp_path):
         assert window._split_pane.model.total() == 1
     finally:
         window.close()
+
+
+def test_row_height_cache_not_reused_after_result_update(qapp):
+    """更新过译文后重新分段 / 清空结果：版本号不能与缓存撞号，否则沿用旧行高"""
+    from grass_ui.splitview import CardDelegate, SegmentModel
+
+    model = SegmentModel()
+    delegate = CardDelegate("segment")
+
+    def fresh_height(index):
+        return CardDelegate("segment").row_height(index, 910)
+
+    model.set_segments(["甲"])
+    short_h = delegate.row_height(model.index(0, 0), 910)
+    model.update_result(0, "短")
+    assert delegate.row_height(model.index(0, 0), 910) == short_h
+
+    # 上一轮只缓存过很短的行高，换成超长原文后必须重算，否则长段被裁成一行
+    model.set_segments(["很长的原文没有任何标点" * 20])
+    index = model.index(0, 0)
+    assert delegate.row_height(index, 910) == fresh_height(index)
+    assert delegate.row_height(index, 910) > short_h
+
+    # 反向：上一条译文很长，重新分段变短后不能沿用旧的大行高
+    model.update_result(0, "这是一段很长的译文。" * 20)
+    tall = delegate.row_height(index, 910)
+    model.set_segments(["短。"])
+    index = model.index(0, 0)
+    assert tall > fresh_height(index)
+    assert delegate.row_height(index, 910) == fresh_height(index)
+
+    # clear_results 同样不能复用带旧译文的行高（原文短、旧译文长才有区分度）
+    model.set_segments(["短。"])
+    model.update_result(0, "这是一段很长的译文。" * 20)
+    index = model.index(0, 0)
+    tall_again = delegate.row_height(index, 910)
+    model.clear_results()
+    index = model.index(0, 0)
+    assert delegate.row_height(index, 910) == fresh_height(index)
+    assert delegate.row_height(index, 910) < tall_again
+
+
+def test_compare_source_kept_after_history_refresh(qapp, monkeypatch, tmp_path):
+    """新增历史后刷新对照源：内部对照源与下拉框显示必须保持一致"""
+    monkeypatch.setenv("GRASS_SKIP_MODEL_LOAD", "1")
+    monkeypatch.setenv("GRASS_DATA_DIR", str(tmp_path))
+    import grass_ui.mainwindow as mw
+
+    window = mw.MainWindow()
+    try:
+        window._raw_text = "第一段。"
+        window._on_input_change()
+        for text in ("译文一", "译文二"):
+            window._seg_results = {0: text}
+            window._result_pane.set_text(text)
+            window._add_history_entry()
+        window._history_compare(window._history[0]["id"])
+        label = window._compare_source
+        assert window._result_pane.compare_source() == label
+
+        window._seg_results = {0: "译文三"}
+        window._result_pane.set_text("译文三")
+        window._add_history_entry()
+        assert window._compare_source == label
+        assert window._result_pane.compare_source() == label
+        assert window._result_pane._left_title.text() == label
+    finally:
+        window.close()
+
+
+def test_history_delete_then_compare_still_persists(qapp, monkeypatch, tmp_path):
+    """弹窗里先删除再点「对照查看」：action 被改写成 compare，删除仍要落盘并刷新对照源"""
+    import json
+
+    monkeypatch.setenv("GRASS_SKIP_MODEL_LOAD", "1")
+    monkeypatch.setenv("GRASS_DATA_DIR", str(tmp_path))
+    import grass_ui.mainwindow as mw
+    from grass_ui.dialogs import HistoryDialog
+
+    window = mw.MainWindow()
+    hp = tmp_path / "history.json"
+    try:
+        window._raw_text = "第一段。"
+        window._on_input_change()
+        for text in ("译文一", "译文二"):
+            window._seg_results = {0: text}
+            window._result_pane.set_text(text)
+            window._add_history_entry()
+        deleted_label = window._history_label(window._history[0])
+
+        class _DeleteThenCompare(HistoryDialog):
+            def exec(self):
+                self._delete(self._history[0])
+                self._compare(self._history[-1])
+                return 0
+
+        monkeypatch.setattr(mw, "HistoryDialog", _DeleteThenCompare)
+        window._open_history_dialog()
+
+        assert [r["result"] for r in window._history] == ["译文二"]
+        saved = json.loads(hp.read_text("utf-8"))
+        assert [r["result"] for r in saved] == ["译文二"]
+        combo = window._result_pane._source
+        sources = [combo.itemText(i) for i in range(combo.count())]
+        assert deleted_label not in sources
+        remaining = window._history_label(window._history[0])
+        assert window._compare_source == remaining
+        assert window._result_pane.compare_source() == remaining
+        assert window._result_view == "对照"
+        assert window._result_pane._left_title.text() == remaining
+    finally:
+        window.close()
+
+
+def test_file_text_ignored_while_running(qapp, monkeypatch, tmp_path):
+    """翻译途中拖入 / 读入文件不能改掉原文，否则历史会把新原文和旧译文拼在一起"""
+    monkeypatch.setenv("GRASS_SKIP_MODEL_LOAD", "1")
+    monkeypatch.setenv("GRASS_DATA_DIR", str(tmp_path))
+    import grass_ui.mainwindow as mw
+
+    window = mw.MainWindow()
+    try:
+        window._raw_text = "原文本。"
+        window._on_input_change()
+        other = tmp_path / "new.txt"
+        other.write_text("新文本。", encoding="utf-8")
+        window._running = True
+        window._set_input_text_from_file(str(other))
+        assert window._raw_text == "原文本。"
+        assert window._input_pane.text() != "新文本。"
+
+        window._running = False
+        window._set_input_text_from_file(str(other))
+        assert window._raw_text == "新文本。"
+        assert window._input_pane.text() == "新文本。"
+    finally:
+        window.close()
+
+
+def test_error_keeps_partial_result_in_history(qapp, monkeypatch, tmp_path):
+    """出错时与停止保持一致：出错前已完成的段落要落到历史，不能白跑"""
+    import json
+    import queue
+
+    monkeypatch.setenv("GRASS_SKIP_MODEL_LOAD", "1")
+    monkeypatch.setenv("GRASS_DATA_DIR", str(tmp_path))
+    from grass_ui.mainwindow import MainWindow
+
+    window = MainWindow()
+    try:
+        window._raw_text = "第一段。第二段。"
+        window._params_pane.set_threshold(5)
+        window._on_input_change()
+        window._running = True
+        window._msg_queue = queue.Queue()
+        window._start_time = 1.0
+        window._handle_msg(("step", 0, 0, "中文", "英语", "x"))
+        window._handle_msg(("segment", 0, "英语", "中文", "第一段译文"))
+        window._handle_msg(("error", "模拟失败"))
+        assert window._running is False
+        assert "错误" in window._control._status.text()
+        assert len(window._history) == 1
+        rec = window._history[-1]
+        assert rec["stopped"] is True
+        assert rec["seg_results"][0] == "第一段译文"
+        saved = json.loads((tmp_path / "history.json").read_text("utf-8"))
+        assert saved[0]["seg_results"]["0"] == "第一段译文"
+    finally:
+        window.close()
+
+
+def test_rounds_change_preserves_custom_langs(qapp, monkeypatch, tmp_path):
+    """调整轮数不能把用户改过的语言链整条重置：缩短只截尾，加长在末尾续接"""
+    monkeypatch.setenv("GRASS_SKIP_MODEL_LOAD", "1")
+    monkeypatch.setenv("GRASS_DATA_DIR", str(tmp_path))
+    from grass_ui.mainwindow import MainWindow
+
+    window = MainWindow()
+    try:
+        window._langs_pane.set_lang_text(0, "德语")
+        window._update_chain_label()
+        custom = window._langs_pane.langs()
+        assert custom[0] == "德语"
+
+        window._params_pane.set_rounds(12)
+        window._on_rounds_change(12)
+        assert window._params_pane.rounds() == 12
+        assert len(window._langs_pane.langs()) == 12
+        assert window._langs_pane.langs()[:len(custom)] == custom
+        assert window._langs_pane._chain.text().startswith("中文 → 德语 → ")
+
+        window._params_pane.set_rounds(2)
+        window._on_rounds_change(2)
+        assert window._langs_pane.langs() == custom[:2]
+
+        # 只有一种自定义语言时加长，续接项不能与最后一项相邻重复
+        window._langs_pane.set_langs(["法语"])
+        window._update_chain_label()
+        window._params_pane.set_rounds(2)
+        window._on_rounds_change(2)
+        langs = window._langs_pane.langs()
+        assert langs[0] == "法语"
+        assert len(langs) == 2 and langs[1] != "法语"
+        assert "法语 → 法语" not in window._langs_pane._chain.text()
+    finally:
+        window.close()

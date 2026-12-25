@@ -230,6 +230,11 @@ class MainWindow(QMainWindow):
         self._show_toast(f"已读入剪贴板（{len(text)} 字符）")
 
     def _set_input_text_from_file(self, path: str) -> None:
+        if self._running:
+            # 拖放不受按钮禁用限制，翻译途中换文本会和正在跑的旧分段错位，
+            # 结束后写入的历史也会把新原文和旧译文拼在一起
+            self._show_toast("翻译进行中，请先停止或等待完成后再更换文本", "warning")
+            return
         try:
             text = read_text_file(path)
         except Exception as exc:
@@ -295,7 +300,15 @@ class MainWindow(QMainWindow):
         if self._running:
             return
         n = max(1, int(n))
-        self._langs = [DEFAULT_PIVOT_LANGS[i % len(DEFAULT_PIVOT_LANGS)] for i in range(n)]
+        # 保留用户已经改过的语言：缩短只截尾，加长在末尾按默认序列续接
+        # （避开与最后一项相邻重复），不能把整条自定义语言链重置掉
+        langs = list(self._langs)[:n]
+        while len(langs) < n:
+            candidate = DEFAULT_PIVOT_LANGS[len(langs) % len(DEFAULT_PIVOT_LANGS)]
+            if langs and candidate == langs[-1]:
+                candidate = DEFAULT_PIVOT_LANGS[(len(langs) + 1) % len(DEFAULT_PIVOT_LANGS)]
+            langs.append(candidate)
+        self._langs = langs
         self._langs_pane.set_langs(self._langs)
         self._update_chain_label()
         self._on_input_change()
@@ -599,7 +612,10 @@ class MainWindow(QMainWindow):
         self._result_pane.set_compare_sources(values)
         if self._compare_source not in values:
             self._compare_source = "原文"
-            self._result_pane.set_compare_source("原文")
+        # set_compare_sources 会清空重填下拉框，当前项会落回第一项「原文」；
+        # 内部记录的对照源若还在列表里，要重新选中它，否则下拉框显示「原文」、
+        # 对照页左栏却仍是历史记录，显示与实际状态对不上
+        self._result_pane.set_compare_source(self._compare_source)
 
     def _add_history_entry(self, stopped: bool = False, elapsed_str: str = "") -> None:
         if not self._seg_results:
@@ -648,10 +664,10 @@ class MainWindow(QMainWindow):
             self._history_delete(rec_id)
         elif action == "clear":
             self._history_clear()
-        elif action == "changed":
-            # 弹窗里的「删除此条 / 清空历史」直接改的是共享的 self._history，
-            # 关闭后必须补上落盘与对照源刷新，否则 history.json 里记录还在、
-            # 对照下拉框也仍然列着已删记录
+        # 弹窗里的「删除此条 / 清空历史」直接改的是共享的 self._history：
+        # 只要 dirty 为真就必须补落盘与对照源刷新。不能只看 action——
+        # 删完再点「对照查看」会把 action 改写成 compare，删除就丢了
+        if getattr(dialog, "dirty", False) and action not in ("delete", "clear"):
             self._after_history_change()
 
     def _after_history_change(self) -> None:
@@ -992,6 +1008,10 @@ class MainWindow(QMainWindow):
             self._set_title("错误")
             self._reset_translating_states()
             self._progress.set_step("")
+            if self._seg_results:
+                # 与「停止」一致：出错前已完成的段落仍要落到历史，
+                # 否则结果区虽还显示着，关窗或重开就彻底丢了
+                self._add_history_entry(stopped=True)
 
     def _update_seg_state(self, si: int, state: str) -> None:
         if not (0 <= si < len(self._segments)):

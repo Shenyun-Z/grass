@@ -226,7 +226,23 @@ def _split_by_threshold(text: str, threshold: int = 20, puncts: Optional[str] = 
             j = i + 1
             while j < n and text[j] in _ALL_PUNCTS:
                 j += 1
-            segments.append(text[start:j])
+            piece = text[start:j]
+            if len(piece) > threshold * 2:
+                # 切分点之前攒下的正文远超阈值（例如整段长文只在末尾有一个句号）：
+                # 直接整段交出去会被模型按 MAX_INPUT_TOKENS 截断、后半段静默丢失。
+                # 这里先按阈值切正文，再把句末标点串并回最后一段，总字数不增不减
+                k = j
+                while k > start and text[k - 1] in _ALL_PUNCTS:
+                    k -= 1
+                body, suffix = text[start:k], text[k:j]
+                chunks = [body[p:p + threshold] for p in range(0, len(body), threshold)]
+                if chunks:
+                    chunks[-1] += suffix
+                else:
+                    chunks = [suffix[p:p + threshold] for p in range(0, len(suffix), threshold)]
+                segments.extend(chunks)
+            else:
+                segments.append(piece)
             start = j
             cnt = 0
             i = j

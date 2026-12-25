@@ -64,8 +64,11 @@ _LANG_EN = {name.lower(): en for name, en in langdata.LANGS.items()}
 _LANG_EN.update({en.lower(): en for en in langdata.LANGS.values()})
 
 _QUOTE_PAIRS = {'"': '"', "“": "”", "'": "'", "「": "」", "『": "』", "«": "»"}
-# 个别时候模型会多吐一行 "English:" 之类的标签
-_LABEL_RE = re.compile(r"^\s*[A-Z][A-Za-z ()]{1,24}:\s*")
+# 个别时候模型会多吐一行语言标签（如 "English: ..."）。只有冒号前的标签确实
+# 是 MiLMMT 的官方语言名时才去掉；早先任何 "Word:" 都会被删，会把译文本身的
+# "Note:" / "Warning:" 等开头误剥掉
+_LABEL_RE = re.compile(r"^\s*([A-Za-z][A-Za-z ()]{0,39}?)\s*:\s*")
+_LANG_LABELS = frozenset(en.lower() for en in langdata.LANGS.values())
 
 
 def model_path() -> str:
@@ -273,7 +276,9 @@ def clean_output(text: str) -> str:
     for sep in ("\n\n", "\n"):
         if sep in out:
             out = out.split(sep, 1)[0].strip()
-    out = _LABEL_RE.sub("", out, count=1).strip()
+    match = _LABEL_RE.match(out)
+    if match is not None and match.group(1).strip().lower() in _LANG_LABELS:
+        out = out[match.end():].strip()
     if len(out) >= 2 and out[0] in _QUOTE_PAIRS and out[-1] == _QUOTE_PAIRS[out[0]]:
         out = out[1:-1].strip()
     return out

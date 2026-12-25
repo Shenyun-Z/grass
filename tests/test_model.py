@@ -184,3 +184,14 @@ def test_dtype_rejects_unknown(monkeypatch):
 def test_available_memory_mb_positive_or_none():
     value = milmmt.available_memory_mb()
     assert value is None or value > 0
+
+
+def test_clean_output_strips_only_language_labels():
+    """只有真正的语言标签才去掉；译文本身的 "Note:" / "Warning:" 不能被误删"""
+    assert milmmt.clean_output("Note: The meeting will be held tomorrow.") == \
+        "Note: The meeting will be held tomorrow."
+    assert milmmt.clean_output("Warning: High voltage danger, do not approach.") == \
+        "Warning: High voltage danger, do not approach."
+    assert milmmt.clean_output("English: I love it.") == "I love it."
+    assert milmmt.clean_output("Chinese (Simplified): 你好") == "你好"
+    assert milmmt.clean_output("French: “Bonjour”") == "Bonjour"
