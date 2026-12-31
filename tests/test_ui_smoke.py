@@ -694,3 +694,178 @@ def test_rounds_change_preserves_custom_langs(qapp, monkeypatch, tmp_path):
         assert "法语 → 法语" not in window._langs_pane._chain.text()
     finally:
         window.close()
+
+
+def test_result_segments_separated_by_newline(qapp, monkeypatch, tmp_path):
+    """多段译文之间用换行分隔，英文等按空格分词的译文不能首尾粘连"""
+    import queue
+
+    monkeypatch.setenv("GRASS_SKIP_MODEL_LOAD", "1")
+    monkeypatch.setenv("GRASS_DATA_DIR", str(tmp_path))
+    from grass_ui.mainwindow import MainWindow
+
+    window = MainWindow()
+    try:
+        window._raw_text = "甲甲甲甲甲。乙乙乙乙乙。"
+        window._params_pane.set_threshold(5)
+        window._on_input_change()
+        assert len(window._segments) == 2
+        window._running = True
+        window._msg_queue = queue.Queue()
+        window._start_time = 0.0
+        window._handle_msg(("segment", 0, "英语", "中文", "Hello"))
+        window._handle_msg(("segment", 1, "英语", "中文", "World"))
+        assert window._result_pane.text() == "Hello\nWorld"
+        window._result_pane.append_text("")
+        assert window._result_pane.text() == "Hello\nWorld"
+        window._result_pane.clear_text()
+        window._result_pane.append_text("新一段")
+        assert window._result_pane.text() == "新一段"
+    finally:
+        window.close()
+
+
+def test_config_roundtrip_all_params(qapp, monkeypatch, tmp_path):
+    """配置文件要完整保存并还原阈值/随机模式/排除语言/译回语言等全部参数"""
+    import json
+
+    monkeypatch.setenv("GRASS_SKIP_MODEL_LOAD", "1")
+    monkeypatch.setenv("GRASS_DATA_DIR", str(tmp_path))
+    import grass_ui.mainwindow as mw
+
+    window = mw.MainWindow()
+    try:
+        window._apply_langs(["德语", "日语"])
+        window._params_pane.set_threshold(35)
+        window._params_pane.set_final_lang("英语")
+        window._final_lang = "英语"
+        window._params_pane.set_random_mode("低强度", emit=True)
+        window._excluded_langs = ["英语", "法语"]
+        window._update_random_chain_label()
+        window._split_puncts = "。；"
+
+        monkeypatch.setattr(
+            mw.QInputDialog, "getText",
+            staticmethod(lambda *a, **k: ("全参数", True)))
+        window._save_config()
+        data = json.loads((tmp_path / "configs" / "全参数.json").read_text("utf-8"))
+        assert data["threshold"] == 35
+        assert data["random_mode"] == "低强度"
+        assert data["excluded_langs"] == ["英语", "法语"]
+        assert data["split_puncts"] == "。；"
+        assert data["final"] == "英语"
+
+        # 打乱当前界面状态后再加载，全部应还原
+        window._params_pane.set_random_mode("固定", emit=True)
+        window._excluded_langs = []
+        window._params_pane.set_threshold(20)
+        window._apply_langs(["英语"])
+        window._load_config("全参数")
+        assert window._params_pane.random_mode() == "低强度"
+        assert window._params_pane.threshold() == 35
+        assert window._params_pane.final_lang() == "英语"
+        assert window._final_lang == "英语"
+        assert window._langs == ["德语", "日语"]
+        assert window._params_pane.rounds() == 2
+        assert window._excluded_langs == ["英语", "法语"]
+        assert window._split_puncts == "。；"
+        assert window._params_pane.random_mode() == "低强度"
+        assert window._params_pane._exclude.isEnabled()
+        assert "排除英语+法语" in window._langs_pane._chain.text()
+    finally:
+        window.close()
+
+
+def test_config_random_mode_rounds_independent_and_legacy(qapp, monkeypatch, tmp_path):
+    """旧版四字段配置仍可加载；随机模式的轮数可以与语言链长度不同"""
+    monkeypatch.setenv("GRASS_SKIP_MODEL_LOAD", "1")
+    monkeypatch.setenv("GRASS_DATA_DIR", str(tmp_path))
+    import grass_ui.mainwindow as mw
+
+    window = mw.MainWindow()
+    try:
+        legacy = {"langs": ["英语", "日语"], "final": "中文",
+                  "rounds": 2, "split_puncts": "。"}
+        assert window._apply_config_data(legacy) is True
+        assert window._params_pane.random_mode() == "固定"
+        assert window._langs == ["英语", "日语"]
+
+        random_cfg = {"langs": ["英语"], "final": "中文", "rounds": 5,
+                      "threshold": 40, "random_mode": "高强度",
+                      "excluded_langs": ["英语"]}
+        assert window._apply_config_data(random_cfg) is True
+        assert window._params_pane.random_mode() == "高强度"
+        assert window._params_pane.rounds() == 5
+        assert window._langs == ["英语"]
+        assert window._excluded_langs == ["英语"]
+        assert window._params_pane.threshold() == 40
+        assert "随机 × 5 轮" in window._langs_pane._chain.text()
+
+        # 没有任何合法语言的配置必须判为无效而不是静默返回成功
+        assert window._apply_config_data({"langs": ["不存在的语言"]}) is False
+        assert window._apply_config_data([]) is False
+    finally:
+        window.close()
+
+
+def test_config_rejects_reserved_names(qapp, monkeypatch, tmp_path):
+    """配置名/导入文件名不能占用配置菜单的保留项，否则会变成看不见的孤儿配置"""
+    import json
+
+    monkeypatch.setenv("GRASS_SKIP_MODEL_LOAD", "1")
+    monkeypatch.setenv("GRASS_DATA_DIR", str(tmp_path))
+    import grass_ui.mainwindow as mw
+
+    window = mw.MainWindow()
+    try:
+        monkeypatch.setattr(
+            mw.QInputDialog, "getText",
+            staticmethod(lambda *a, **k: ("配置", True)))
+        window._save_config()
+        assert not (tmp_path / "configs" / "配置.json").exists()
+        assert "保留" in window._toast.text()
+
+        src = tmp_path / "删除配置....json"
+        src.write_text(json.dumps({"langs": ["英语"]}, ensure_ascii=False), "utf-8")
+        monkeypatch.setattr(
+            mw.QFileDialog, "getOpenFileName",
+            staticmethod(lambda *a, **k: (str(src), "")))
+        window._import_config()
+        assert "重名" in window._toast.text()
+        assert not (tmp_path / "configs" / "删除配置....json").exists()
+    finally:
+        window.close()
+
+
+def test_close_during_model_load_is_bounded(qapp, monkeypatch, tmp_path):
+    """模型加载中关窗：定时器要停、加载线程有界等待、不能卡住界面退出"""
+    import threading
+    import time
+
+    import grass_ui.mainwindow as mw
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_get_model():
+        started.set()
+        release.wait(5)
+        return object()
+
+    monkeypatch.delenv("GRASS_SKIP_MODEL_LOAD", raising=False)
+    monkeypatch.setenv("GRASS_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(mw, "_get_model", slow_get_model)
+    window = mw.MainWindow()
+    try:
+        assert started.wait(2)
+        assert window._model_load_thread is not None
+        t0 = time.time()
+        window.close()
+        elapsed = time.time() - t0
+        assert elapsed < 2.0
+        assert window._closing is True
+        timer = window._model_check_timer
+        assert timer is None or not timer.isActive()
+    finally:
+        release.set()
+        window.close()

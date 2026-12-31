@@ -170,3 +170,24 @@ def test_grass_translate_rejects_unknown_random_mode():
     with pytest.raises(ValueError):
         list(engine.grass_translate("abc", 2, ["英语"], "中文", random_mode="mid"))
     assert engine.RANDOM_MODES == ("off", "low", "high")
+
+
+def test_preprocess_collapses_inline_whitespace():
+    """去空格预览/翻译预处理要把行内连续空格与制表符合并成单个空格（与文档一致）"""
+    assert engine._preprocess("a    b\t\t c\n  d  。") == "a b c d 。"
+    assert engine._preprocess("一\t二") == "一 二"
+
+
+def test_classify_cpu_oom_and_cuda_unavailable():
+    assert "内存不足" in engine.classify_translate_error(MemoryError())
+    assert "内存不足" in engine.classify_translate_error(
+        RuntimeError("DefaultCPUAllocator: can't allocate memory"))
+    assert "内存不足" in engine.classify_translate_error(
+        RuntimeError("std::bad_alloc"))
+    assert "CUDA" in engine.classify_translate_error(
+        RuntimeError("No CUDA GPUs are available"))
+    assert "CUDA" in engine.classify_translate_error(
+        AssertionError("Torch not compiled with CUDA enabled"))
+    # 原有显存不足提示不能被 CPU 分支抢走
+    assert "显存不足" in engine.classify_translate_error(
+        RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB"))

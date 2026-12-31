@@ -181,6 +181,16 @@ def classify_translate_error(exc: BaseException) -> str:
         return f"配置错误：{msg}"
     if "out of memory" in lowered or "显存" in msg:
         return "显存不足（CUDA out of memory）：请关闭其他占用显存的程序，或设置 GRASS_DEVICE=cpu 改用 CPU 推理。"
+    # CPU 侧内存不足：torch 常见报错为 DefaultCPUAllocator / can't allocate memory /
+    # std::bad_alloc，或 Python 直接抛 MemoryError
+    if isinstance(exc, MemoryError) or any(k in lowered for k in (
+            "defaultcpuallocator", "can't allocate memory", "not enough memory",
+            "std::bad_alloc", "bad_alloc")):
+        return "内存不足：请关闭其他占用内存的程序，减小「段字数」或缩短文本后重试。"
+    if any(k in lowered for k in (
+            "no cuda gpus are available", "torch not compiled with cuda",
+            "cuda driver", "found no nvidia driver")):
+        return "未检测到可用的 CUDA 显卡或驱动：请移除 GRASS_DEVICE=cuda 后重试（默认自动选择设备，无显卡时用 CPU）。"
     if isinstance(exc, ImportError) or "缺少依赖" in msg or "no module named" in lowered:
         return f"依赖缺失：{msg} 请先 pip install -r requirements.txt。"
     if "无法识别模型架构" in msg:
@@ -191,7 +201,9 @@ def classify_translate_error(exc: BaseException) -> str:
 def _preprocess(text: str) -> str:
     """预处理文本（删除空行，合并连续空格为单个空格，保留单词间空格）"""
     lines = text.splitlines()
-    non_empty = [line.strip() for line in lines if line.strip()]
+    # 逐行压缩内部空白：连续空格/制表符等合并成一个空格，并去掉行首尾空白；
+    # 空行直接丢弃，非空行之间用一个空格拼接
+    non_empty = [" ".join(line.split()) for line in lines if line.strip()]
     return " ".join(non_empty)
 
 

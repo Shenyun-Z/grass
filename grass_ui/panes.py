@@ -664,6 +664,7 @@ class ResultPane(Card):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._has_text = False
         header = QHBoxLayout()
         header.setSpacing(px(6))
         header.addWidget(section_label("结果"))
@@ -732,19 +733,26 @@ class ResultPane(Card):
 
     def clear_text(self) -> None:
         self._text.clear()
+        self._has_text = False
 
     def append_text(self, text: str) -> None:
         """追加一段结果
 
+        各段译文之间用换行分隔，避免英文等按空格分词的译文首尾相粘连。
         只在用户本来就停在底部时自动跟随；用户往上翻着看的时候不要把他拽回来，
         所以这里用一个独立的光标写文档，不移动用户的光标与滚动位置。
         """
+        if not text:
+            return
         bar = self._text.verticalScrollBar()
         at_bottom = bar.value() >= bar.maximum() - 4
         old_value = bar.value()
         cursor = QTextCursor(self._text.document())
         cursor.movePosition(QTextCursor.MoveOperation.End)
+        if self._has_text:
+            cursor.insertText("\n")
         cursor.insertText(text)
+        self._has_text = True
         if at_bottom:
             bar.setValue(bar.maximum())
         else:
@@ -752,6 +760,7 @@ class ResultPane(Card):
 
     def set_text(self, text: str) -> None:
         self._text.setPlainText(text)
+        self._has_text = bool(text)
 
     # --- 视图切换 ---
     def _on_view_changed(self, value: str) -> None:

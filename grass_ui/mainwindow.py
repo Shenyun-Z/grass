@@ -22,8 +22,8 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QInputDialog,
 from engine import (DEFAULT_SPLIT_PUNCTS, _get_model, _preprocess,
                     _split_by_threshold, classify_translate_error, grass_translate)
 from languages import DEFAULT_PIVOT_LANGS, resolve
-from validators import (atomic_write_text, clamp_rounds, dump_history,
-                        escape_spreadsheet_cell, next_history_id,
+from validators import (atomic_write_text, clamp_rounds, clamp_threshold,
+                        dump_history, escape_spreadsheet_cell, next_history_id,
                         normalize_history, read_text_file, sanitize_config_name,
                         trim_history_size, MAX_INPUT_CHARS, MAX_SEGMENTS)
 from version import __version__
@@ -63,6 +63,9 @@ class MainWindow(QMainWindow):
         self._running = False
         self._model_ready = False
         self._model_exc: BaseException | None = None
+        self._model_load_thread: threading.Thread | None = None
+        self._model_check_timer: QTimer | None = None
+        self._closing = False
         self._raw_text = ""
         self._input_view = "原文"
         self._split_puncts = DEFAULT_SPLIT_PUNCTS
@@ -407,10 +410,12 @@ class MainWindow(QMainWindow):
     # ================= 配置 =================
     def _list_config_names(self) -> list[str]:
         try:
-            return [os.path.splitext(f)[0] for f in os.listdir(self._config_dir)
-                    if f.endswith(".json")]
+            names = [os.path.splitext(f)[0] for f in os.listdir(self._config_dir)
+                     if f.endswith(".json")]
         except OSError:
             return []
+        # 菜单保留项不能作为配置出现（保存/导入已拒绝，这里兜底过滤旧残留）
+        return sorted(n for n in names if n not in RESERVED_MENU_ITEMS)
 
     def _config_path(self, name: str) -> str | None:
         safe = sanitize_config_name(name)
@@ -419,8 +424,7 @@ class MainWindow(QMainWindow):
         return os.path.join(self._config_dir, f"{safe}.json")
 
     def _refresh_config_menu(self) -> None:
-        names = list(RESERVED_MENU_ITEMS) + [n for n in self._list_config_names()
-                                             if n not in RESERVED_MENU_ITEMS]
+        names = list(RESERVED_MENU_ITEMS) + self._list_config_names()
         self._langs_pane.set_config_names(names, self._config_current)
 
     def _on_config_action(self, action: str) -> None:
@@ -435,33 +439,64 @@ class MainWindow(QMainWindow):
             return
         self._load_config(action)
 
-    def _normalize_config(self, data) -> tuple | None:
+    def _normalize_config(self, data) -> dict | None:
+        """把配置文件内容规整为界面可应用的一组参数
+
+        旧版配置只有 langs/final/rounds/split_puncts，缺省字段按默认值补齐；
+        结构不对（不是对象、langs 不是列表或过滤后没有任何合法语言）返回 None。
+        """
         if not isinstance(data, dict):
             return None
         raw_langs = data.get("langs")
         if not isinstance(raw_langs, list):
             return None
-        langs = [lang for lang in raw_langs if isinstance(lang, str) and resolve(lang) is not None]
+        langs = [lang for lang in raw_langs
+                 if isinstance(lang, str) and resolve(lang) is not None][:30]
+        if not langs:
+            return None
         final = data.get("final", "中文")
         if not isinstance(final, str) or resolve(final) is None:
             final = "中文"
-        rounds = clamp_rounds(data.get("rounds"), 10)
+        mode = data.get("random_mode", "固定")
+        if mode not in RANDOM_MODES:
+            mode = "固定"
+        rounds = clamp_rounds(data.get("rounds"), len(langs))
+        if mode == "固定":
+            # 固定模式的语言链长度就是轮数，两者必须一致
+            rounds = len(langs)
+        raw_excluded = data.get("excluded_langs", [])
+        excluded: list[str] = []
+        if isinstance(raw_excluded, list):
+            for lang in raw_excluded:
+                if (isinstance(lang, str) and resolve(lang) is not None
+                        and lang not in excluded):
+                    excluded.append(lang)
         split = data.get("split_puncts")
         if not isinstance(split, str):
             split = None
-        return langs, final, rounds, split
+        # 界面上的「段字数」是 5~100 的 5 的倍数，取最近的合法档位
+        threshold = clamp_threshold(data.get("threshold"), 20)
+        threshold = max(5, min(100, (threshold + 2) // 5 * 5))
+        return {"langs": langs, "final": final, "rounds": rounds,
+                "threshold": threshold, "split_puncts": split,
+                "random_mode": mode, "excluded_langs": excluded}
 
     def _apply_config_data(self, data) -> bool:
-        normalized = self._normalize_config(data)
-        if normalized is None:
+        cfg = self._normalize_config(data)
+        if cfg is None:
             return False
-        langs, final, rounds, split = normalized
-        self._apply_langs(langs)
-        self._params_pane.set_final_lang(final)
-        self._final_lang = final
-        if split is not None:
-            self._split_puncts = split
-        self._update_chain_label()
+        self._params_pane.set_random_mode(cfg["random_mode"])
+        self._apply_langs(cfg["langs"])  # 会把轮数对齐到语言链长度
+        if cfg["random_mode"] != "固定":
+            # 随机模式下轮数与语言链长度可以不同，按配置还原
+            self._params_pane.set_rounds(cfg["rounds"])
+        self._excluded_langs = list(cfg["excluded_langs"])
+        self._params_pane.set_threshold(cfg["threshold"])
+        self._params_pane.set_final_lang(cfg["final"])
+        self._final_lang = cfg["final"]
+        if cfg["split_puncts"] is not None:
+            self._split_puncts = cfg["split_puncts"]
+        self._on_random_mode_change(cfg["random_mode"])
         self._on_input_change()
         return True
 
@@ -473,9 +508,17 @@ class MainWindow(QMainWindow):
         if name is None:
             self._show_toast("配置名非法：不能包含路径分隔符或控制字符，且不超过 40 个字符", "warning")
             return
+        if name in RESERVED_MENU_ITEMS:
+            self._show_toast("该名称是配置菜单的保留项，请换一个名字", "warning")
+            return
         path = self._config_path(name)
-        data = {"langs": self._langs_pane.langs(), "final": self._params_pane.final_lang(),
-                "rounds": self._params_pane.rounds(), "split_puncts": self._split_puncts}
+        data = {"langs": self._langs_pane.langs(),
+                "final": self._params_pane.final_lang(),
+                "rounds": self._params_pane.rounds(),
+                "threshold": self._params_pane.threshold(),
+                "split_puncts": self._split_puncts,
+                "random_mode": self._params_pane.random_mode(),
+                "excluded_langs": list(self._excluded_langs)}
         try:
             os.makedirs(self._config_dir, exist_ok=True)
             atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2))
@@ -568,9 +611,12 @@ class MainWindow(QMainWindow):
         if name is None:
             self._show_toast("配置文件名不可用，请重命名后重试", "error")
             return
+        if name in RESERVED_MENU_ITEMS:
+            self._show_toast("配置文件名与配置菜单的保留项重名，请重命名后重试", "error")
+            return
         try:
             os.makedirs(self._config_dir, exist_ok=True)
-            atomic_write_text(os.path.join(self._config_dir, f"{name}.json"),
+            atomic_write_text(self._config_path(name),
                               json.dumps(data, ensure_ascii=False, indent=2))
         except Exception as exc:
             self._show_toast(f"导入失败: {exc}", "error")
@@ -792,9 +838,13 @@ class MainWindow(QMainWindow):
                 traceback.print_exc()
 
         thread = threading.Thread(target=worker, daemon=True)
+        self._model_load_thread = thread
         thread.start()
 
         def check():
+            if self._closing:
+                timer.stop()
+                return
             if thread.is_alive():
                 return
             timer.stop()
@@ -1052,6 +1102,10 @@ class MainWindow(QMainWindow):
     # ================= 关闭 =================
     def closeEvent(self, event) -> None:
         try:
+            self._closing = True
+            timer = self._model_check_timer
+            if timer is not None:
+                timer.stop()
             self._STOP_EVENT.set()
             self._poll_timer.stop()
             self._input_debounce.stop()
@@ -1065,5 +1119,11 @@ class MainWindow(QMainWindow):
             worker = self._worker
             if worker is not None and worker.is_alive() and worker is not threading.current_thread():
                 worker.join(1.5)
+            # 模型加载线程是 daemon，关窗后不会再更新界面（check 定时器已停且
+            # _closing 置位）；短暂等它自然收尾，仍在加载则随进程退出结束
+            loader = self._model_load_thread
+            if (loader is not None and loader.is_alive()
+                    and loader is not threading.current_thread()):
+                loader.join(0.5)
         finally:
             event.accept()
